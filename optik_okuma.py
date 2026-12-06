@@ -227,12 +227,12 @@ def supheli_analiz(oranlar, taban, isaretli_idx):
     en_koyu, _ = farklar[0]
     ikinci_koyu = farklar[1][0] if len(farklar) > 1 else 0.0
 
-    # Durum 1: Tek şık seçilmiş ama hemen arkasından gelen şıkta belirgin silgi/karalama izi var
-    if len(isaretli_idx) == 1 and ikinci_koyu >= A.ISARET_FARKI * 0.55 and (en_koyu - ikinci_koyu) < 0.14:
+    # Durum 1: Tek şık seçilmiş ama başka bir şıkta da belirgin silgi/karalama izi var
+    if len(isaretli_idx) == 1 and ikinci_koyu >= A.ISARET_FARKI * 0.45:
         return "Silinti / ikinci iz"
 
-    # Durum 2: Hiçbir şık tam eşiği geçmemiş (boş sayılmış) ama eşiğe çok yakın yarım/silik iz var
-    if len(isaretli_idx) == 0 and en_koyu >= A.ISARET_FARKI * 0.65:
+    # Durum 2: Hiçbir şık tam eşiği geçmemiş (boş sayılmış) ama eşiğe yakın yarım/silik iz var
+    if len(isaretli_idx) == 0 and en_koyu >= A.ISARET_FARKI * 0.50:
         return "Çok silik / yarım iz"
 
     return None
