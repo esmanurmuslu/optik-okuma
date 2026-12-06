@@ -1,42 +1,22 @@
 """
-Form düzeni ayarları. form_olustur.py (formu çizer) ve optik_okuma.py (formu okur) bunu kullanır.
+Form düzeni. form_olustur.py (formu çizer) ve optik_okuma.py (formu okur) bunu kullanır.
 
-Soru sayısını / şık sayısını değiştirince sütun sayısı, satır aralığı ve şık aralığı
-otomatik hesaplanır. Değiştirdikten sonra:  python form_olustur.py  ile formu yeniden üret.
+Artık sabitler yerine Duzen sınıfı var: soru sayısı, şık sayısı ve öğrenci no hane sayısı
+verilince sütun sayısı, baloncuk boyutu, satır ve şık aralıkları otomatik hesaplanır.
+Web sitesi her sınav için ayrı bir Duzen üretir.
 """
 import math
 
-# ---------------- DEĞİŞTİRİLEBİLİR AYARLAR ----------------
-SORU_SAYISI = 30          # formdaki toplam soru sayısı
-SIK_SAYISI = 4            # 2 ... 8
-HANE_SAYISI = 9           # öğrenci numarası hane sayısı
-SATIR_MAX = 15            # bir sütunda en fazla kaç soru olsun (30 soru -> 15 + 15)
-# Doğru cevaplar. Boş bırakılabilir ("") ya da --anahtarsiz / --anahtar-form kullanılabilir.
-# Soru sayısından KISA olabilir (sınav 20 soruysa 20 harf yaz, formdaki fazla sorular puanlanmaz).
-ANAHTAR = "BDACBADCBDACDBCABDCADBCABDACBD"
-ISARET_ESIGI = 0.5        # baloncuğun içi bu oranın üstünde doluysa işaretli say
-# ----------------------------------------------------------
-
+# ---------------- SABİTLER (kâğıt geometrisi) ----------------
 W, H = 794, 1123          # A4, düzleştirilmiş kâğıt boyutu (piksel)
-SIKLAR = "ABCDEFGHIJ"[:SIK_SAYISI]
-
-# köşe kareleri (merkezler): sol üst, sağ üst, sağ alt, sol alt
 KOSE_BOYUT = 40
-KOSELER = [(45, 45), (W - 45, 45), (W - 45, H - 45), (45, H - 45)]
+KOSELER = [(45, 45), (W - 45, 45), (W - 45, H - 45), (45, H - 45)]  # sol üst, sağ üst, sağ alt, sol alt
 
-# ---- soru bölgesi (otomatik hesaplanır) ----
-SORU_R = 11
 SORU_Y0 = 430             # ilk satırın merkezi
 SORU_Y_SON = 1020         # son satırın en fazla ineceği yer
 SOL, SAG = 85, W - 85
 ETIKET_GENISLIK = 40      # "12." yazısı için ayrılan yer
-
-SUTUN_SAYISI = math.ceil(SORU_SAYISI / SATIR_MAX)
-SATIR_SAYISI = math.ceil(SORU_SAYISI / SUTUN_SAYISI)          # sütunlar dengeli dolar
-SORU_ADIM_Y = min(44.0, (SORU_Y_SON - SORU_Y0) / max(SATIR_SAYISI - 1, 1))
-_SLOT = (SAG - SOL) / SUTUN_SAYISI
-SORU_ADIM_X = min(41.0, (_SLOT - ETIKET_GENISLIK - 10 - 2 * SORU_R) / max(SIK_SAYISI - 1, 1))
-SUTUN_X0 = [SOL + c * _SLOT + ETIKET_GENISLIK + SORU_R for c in range(SUTUN_SAYISI)]
+ISARET_FARKI = 0.12       # baloncuk, boş baloncuk seviyesinden en az bu kadar koyuysa işaretli say (0..1)
 
 # ---- öğrenci no ----
 ID_R = 6
@@ -46,22 +26,86 @@ ID_Y0 = 222
 ID_ADIM_Y = 16
 ID_KUTU_Y = (170, 196)
 
-# ---- kontroller ----
-assert 2 <= SIK_SAYISI <= 8, "SIK_SAYISI 2 ile 8 arasında olmalı"
-assert len(ANAHTAR) <= SORU_SAYISI, "ANAHTAR, SORU_SAYISI'ndan uzun olamaz"
-assert all(c in SIKLAR for c in ANAHTAR), f"ANAHTAR'da {SIKLAR} dışında harf var"
-assert SORU_ADIM_Y >= 2 * SORU_R + 4, (
-    f"Bir sütunda {SATIR_SAYISI} satır sığmıyor. SATIR_MAX'ı küçült (sütun sayısı artar).")
-assert SORU_ADIM_X >= 2 * SORU_R + 4, (
-    f"{SUTUN_SAYISI} sütun x {SIK_SAYISI} şık yana sığmıyor. SATIR_MAX'ı büyüt (sütun sayısı azalır).")
+# ---- sınırlar ----
+SORU_MIN, SORU_MAX = 1, 120
+SIK_MIN, SIK_MAX = 2, 8
+HANE_MIN, HANE_MAX = 4, 14
+
+# ---- varsayılanlar (komut satırı ve test için) ----
+VARSAYILAN_SORU = 30
+VARSAYILAN_SIK = 4
+VARSAYILAN_HANE = 9
 
 
-def soru_merkez(q, j):
-    """q. sorunun (0'dan başlar) j. şıkkının merkezi (x, y)"""
-    sutun, satir = divmod(q, SATIR_SAYISI)
-    return (int(round(SUTUN_X0[sutun] + j * SORU_ADIM_X)),
-            int(round(SORU_Y0 + satir * SORU_ADIM_Y)))
+class DuzenHatasi(ValueError):
+    """İstenen soru/şık sayısı bir A4 kâğıda sığmıyorsa fırlatılır."""
 
 
-def id_merkez(hane, rakam):
-    return ID_X0 + hane * ID_ADIM_X, ID_Y0 + rakam * ID_ADIM_Y
+def _yerlestir(n, k):
+    """n soru, k şık için (baloncuk yarıçapı, sütun sayısı) bulur. Sığmıyorsa None."""
+    for r in (11, 10, 9):                      # önce büyük baloncuk, sığmazsa küçült
+        min_adim = 2 * r + 4
+        max_satir = int((SORU_Y_SON - SORU_Y0) // min_adim) + 1
+        for sutun in range(1, 9):              # en az sütunla sığan düzeni seç
+            if math.ceil(n / sutun) > max_satir:
+                continue
+            slot = (SAG - SOL) / sutun
+            adim_x = (slot - ETIKET_GENISLIK - 10 - 2 * r) / max(k - 1, 1)
+            if adim_x >= min_adim:
+                return r, sutun
+    return None
+
+
+def en_fazla_soru(sik_sayisi):
+    """Verilen şık sayısında bir sayfaya sığan en büyük soru sayısı."""
+    en_iyi = 0
+    for n in range(SORU_MIN, SORU_MAX + 1):
+        if _yerlestir(n, sik_sayisi):
+            en_iyi = n
+    return en_iyi
+
+
+class Duzen:
+    def __init__(self, soru_sayisi=VARSAYILAN_SORU, sik_sayisi=VARSAYILAN_SIK, hane_sayisi=VARSAYILAN_HANE):
+        if not SORU_MIN <= soru_sayisi <= SORU_MAX:
+            raise DuzenHatasi(f"Soru sayısı {SORU_MIN} ile {SORU_MAX} arasında olmalı.")
+        if not SIK_MIN <= sik_sayisi <= SIK_MAX:
+            raise DuzenHatasi(f"Şık sayısı {SIK_MIN} ile {SIK_MAX} arasında olmalı.")
+        if not HANE_MIN <= hane_sayisi <= HANE_MAX:
+            raise DuzenHatasi(f"Öğrenci no hane sayısı {HANE_MIN} ile {HANE_MAX} arasında olmalı.")
+
+        yer = _yerlestir(soru_sayisi, sik_sayisi)
+        if yer is None:
+            raise DuzenHatasi(
+                f"{sik_sayisi} şıklı formda en fazla {en_fazla_soru(sik_sayisi)} soru sığar "
+                f"(istenen: {soru_sayisi}).")
+
+        self.soru_sayisi = soru_sayisi
+        self.sik_sayisi = sik_sayisi
+        self.hane_sayisi = hane_sayisi
+        self.siklar = "ABCDEFGH"[:sik_sayisi]
+
+        self.soru_r, self.sutun_sayisi = yer
+        self.satir_sayisi = math.ceil(soru_sayisi / self.sutun_sayisi)   # sütunlar dengeli dolar
+        self.soru_adim_y = min(44.0, (SORU_Y_SON - SORU_Y0) / max(self.satir_sayisi - 1, 1))
+        slot = (SAG - SOL) / self.sutun_sayisi
+        self.soru_adim_x = min(41.0, (slot - ETIKET_GENISLIK - 10 - 2 * self.soru_r) / max(sik_sayisi - 1, 1))
+        self.sutun_x0 = [SOL + c * slot + ETIKET_GENISLIK + self.soru_r for c in range(self.sutun_sayisi)]
+        self.id_r = ID_R
+
+    def soru_merkez(self, q, j):
+        """q. sorunun (0'dan başlar) j. şıkkının merkezi (x, y)"""
+        sutun, satir = divmod(q, self.satir_sayisi)
+        return (int(round(self.sutun_x0[sutun] + j * self.soru_adim_x)),
+                int(round(SORU_Y0 + satir * self.soru_adim_y)))
+
+    def id_merkez(self, hane, rakam):
+        return ID_X0 + hane * ID_ADIM_X, ID_Y0 + rakam * ID_ADIM_Y
+
+    def anahtar_gecerli_mi(self, anahtar):
+        """Anahtar: soru sayısı uzunluğunda, her karakter şık harfi ya da '-' (puanlanmaz)."""
+        return len(anahtar) == self.soru_sayisi and all(c in self.siklar + "-" for c in anahtar)
+
+    def __repr__(self):
+        return (f"Duzen({self.soru_sayisi} soru, {self.sik_sayisi} şık, {self.hane_sayisi} hane; "
+                f"{self.sutun_sayisi} sütun x {self.satir_sayisi} satır, r={self.soru_r})")

@@ -1,23 +1,62 @@
 """
-Optik okuma (köşe kareli form, çoklu sütun, öğrenci no, dinamik şık sayısı)
-Kullanım:
-    python optik_okuma.py ornek_form.jpg
+Optik okuma (köşe kareli form, çoklu sütun, öğrenci no, dinamik soru/şık sayısı)
+
+Web sitesi bu dosyadaki fonksiyonları kullanır. Komut satırından da çalışır:
+    python optik_okuma.py ornek_form.jpg --soru 30 --sik 4 --anahtar BDAC...
     python optik_okuma.py ornek_form.jpg --anahtarsiz
-    python optik_okuma.py anahtar_form.jpg --anahtar-form
     python optik_okuma.py http://TELEFON_IP:8080/video     ('s' ile kare al, 'q' ile çık)
     python optik_okuma.py 0                                (bilgisayar / sanal webcam)
-Ayarlar form_ayar.py dosyasında.
 """
-import json
+import argparse
+import io
 import sys
-from pathlib import Path
 import cv2
 import numpy as np
 import form_ayar as A
 
-ANAHTAR_DOSYASI = Path("kayitli_anahtar.json")
+MAX_KENAR = 1800   # telefon fotoğrafları bu boyuta küçültülür (hız + sabit eşikler için)
 
 
+class FormHatasi(Exception):
+    """Form okunamadığında (köşeler bulunamadı vb.) fırlatılır; mesaj kullanıcıya gösterilir."""
+
+
+# ---------------------------------------------------------------- görüntü yükleme
+def goruntu_yukle(veri):
+    """Bayt dizisinden (yüklenen dosya) görüntü açar.
+    Önce OpenCV (JPEG/PNG...; EXIF dönüşünü kendisi uygular), olmazsa Pillow (HEIC/HEIF, WebP, TIFF...)."""
+    img = cv2.imdecode(np.frombuffer(veri, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        img = _pillow_ile_ac(veri)
+    if img is None:
+        raise FormHatasi("Dosya görüntü olarak açılamadı. Telefon fotoğrafı HEIC ise kamera ayarından "
+                         "'En uyumlu' (JPEG) formatı seç ya da fotoğrafı doğrudan siteden çek.")
+    return kucult(img)
+
+
+def _pillow_ile_ac(veri):
+    try:
+        from PIL import Image, ImageOps
+        try:                                   # iPhone HEIC/HEIF için (pip install pillow-heif)
+            import pillow_heif
+            pillow_heif.register_heif_opener()
+        except ImportError:
+            pass
+        im = ImageOps.exif_transpose(Image.open(io.BytesIO(veri))).convert("RGB")
+        return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
+    except Exception:
+        return None
+
+
+def kucult(img):
+    h, w = img.shape[:2]
+    olcek = MAX_KENAR / max(h, w)
+    if olcek < 1:
+        img = cv2.resize(img, (int(w * olcek), int(h * olcek)), interpolation=cv2.INTER_AREA)
+    return img
+
+
+# ---------------------------------------------------------------- köşe bulma
 def kose_sirala(noktalar):
     """4 köşe noktasını [sol üst, sağ üst, sağ alt, sol alt] sırasına dizer."""
     pts = np.array(noktalar, dtype=np.float32)
@@ -31,15 +70,10 @@ def kose_sirala(noktalar):
     return np.float32([sol_ust, sag_ust, sag_alt, sol_alt])
 
 
-def kose_bul(img):
-    """4 siyah köşe karesinin merkezini bulur: sol üst, sağ üst, sağ alt, sol alt."""
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    blur = cv2.GaussianBlur(gray, (5, 5), 0)
-    thresh = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1]
-    cnts = cv2.findContours(thresh, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[-2]
-
-    ih, iw = gray.shape
-    img_alan = ih * iw
+def _kare_adaylari(gray, ikili, kagit_parlakligi):
+    """İkili görüntüdeki, siyah köşe karesine benzeyen konturların (merkez, alan) listesi."""
+    cnts = cv2.findContours(ikili, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[-2]
+    img_alan = gray.shape[0] * gray.shape[1]
     adaylar = []
     for c in cnts:
         alan = cv2.contourArea(c)
@@ -52,37 +86,123 @@ def kose_bul(img):
             continue
         maske = np.zeros(gray.shape, np.uint8)
         cv2.drawContours(maske, [c], -1, 255, -1)
-        if cv2.mean(gray, mask=maske)[0] > 90:
+        # "siyah": kâğıdın parlaklığına göre (karanlık ya da aşırı parlak fotoğrafta da çalışsın)
+        if cv2.mean(gray, mask=maske)[0] > 0.45 * kagit_parlakligi:
             continue
-        adaylar.append((cx, cy))
+        adaylar.append((cx, cy, alan))
+    return adaylar
 
+
+def _dortlu_sec(adaylar, iw, ih):
+    """Alanları birbirine yakın (perspektif yüzünden en fazla ~3 kat fark) kareler arasından görüntü köşelerine en yakın 4'ünü seçer."""
     if len(adaylar) < 4:
         return None
-
+    en_iyi = []
+    for _, _, a0 in adaylar:                      # en kalabalık "aynı boy" grubu
+        grup = [p for p in adaylar if 0.3 * a0 <= p[2] <= 3.3 * a0]
+        if len(grup) > len(en_iyi):
+            en_iyi = grup
+    if len(en_iyi) < 4:
+        return None
     secilen = []
     for hx, hy in [(0, 0), (iw, 0), (iw, ih), (0, ih)]:
-        en_yakin = min(adaylar, key=lambda p: (p[0] - hx) ** 2 + (p[1] - hy) ** 2)
-        if en_yakin not in secilen:
-            secilen.append(en_yakin)
-
+        p = min(en_iyi, key=lambda p: (p[0] - hx) ** 2 + (p[1] - hy) ** 2)
+        if p not in secilen:
+            secilen.append(p)
     if len(secilen) < 4:
         return None
+    pts = kose_sirala([(p[0], p[1]) for p in secilen])
+    if cv2.contourArea(pts) < 0.08 * iw * ih:     # çok küçük dörtgen: kâğıt değil
+        return None
+    return pts
 
-    return kose_sirala(secilen)
+
+def kose_bul(img):
+    """4 siyah köşe karesinin merkezini bulur: sol üst, sağ üst, sağ alt, sol alt.
+    Otsu işe yaramazsa kâğıdın parlaklığına bağlı sabit eşik ve adaptif eşik de denenir."""
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    blur = cv2.GaussianBlur(gray, (5, 5), 0)
+    ih, iw = gray.shape
+    kagit = float(np.percentile(blur, 90))        # kâğıt rengi ~ en parlak %10
+
+    denemeler = [
+        cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1],
+        (blur < 0.35 * kagit).astype(np.uint8) * 255,
+        cv2.adaptiveThreshold(blur, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV,
+                              blockSize=max(31, (min(ih, iw) // 8) | 1), C=25),
+    ]
+    for ikili in denemeler:
+        pts = _dortlu_sec(_kare_adaylari(gray, ikili, kagit), iw, ih)
+        if pts is not None:
+            return pts
+    return None
 
 
+# ---------------------------------------------------------------- yön bulma
+def _bilgi_tablosu_maskesi():
+    """Üst bilgi tablosunun çizgilerinin olması gereken yerler (yön tayini için)."""
+    m = np.zeros((A.H, A.W), np.uint8)
+    x1, x2, y1, y2 = 85, A.W - 85, 62, 125
+    for y in (y1, (y1 + y2) // 2, y2):
+        cv2.line(m, (x1, y), (x2, y), 255, 5)
+    for x in (x1, A.W // 2, x2):
+        cv2.line(m, (x, y1), (x, y2), 255, 5)
+    return m
+
+
+_TABLO_MASKE = _bilgi_tablosu_maskesi()
+
+
+def _esikle(kagit):
+    gray = cv2.GaussianBlur(cv2.cvtColor(kagit, cv2.COLOR_BGR2GRAY), (3, 3), 0)
+    return cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV,
+                                 blockSize=31, C=10)
+
+
+def duzelt(img, kose):
+    """Kâğıdı düzleştirir. Dört köşe kare birbirinin aynısı olduğu için kâğıt 90° dönük çekilmiş olabilir:
+    4 olasılığı dener, bilgi tablosunun çizgilerinin oturduğunu seçer."""
+    adaylar = []
+    for r in range(4):
+        k = np.roll(kose, -r, axis=0)
+        M = cv2.getPerspectiveTransform(k, np.float32(A.KOSELER))
+        kagit = cv2.warpPerspective(img, M, (A.W, A.H))
+        thresh = _esikle(kagit)
+        adaylar.append((float((thresh[_TABLO_MASKE > 0] > 0).mean()), kagit, thresh))
+    adaylar.sort(key=lambda x: -x[0])
+    (skor, kagit, thresh), ikinci = adaylar[0], adaylar[1][0]
+    # doğru yönde tablo çizgileri oturur (skor yüksek), yanlış yönlerde neredeyse hiç (skor ~0)
+    if skor < 0.12 or skor < 2 * ikinci:
+        raise FormHatasi("Form tanınamadı. Kâğıdın tamamı ve 4 siyah köşe karesi görünsün, "
+                         "ışık yeterli ve görüntü net olsun.")
+    return kagit, thresh
+
+
+# ---------------------------------------------------------------- baloncuk okuma
 def disk(r):
     y, x = np.ogrid[-r:r + 1, -r:r + 1]
     return x * x + y * y <= r * r
 
 
-def doluluk(thresh, cx, cy, r):
+def koyuluk_haritasi(kagit):
+    """Her piksel için 'kâğıt rengine göre ne kadar koyu' (0 = kâğıt, 1 = simsiyah).
+    Arka plan, kapama (closing) ile kalem izleri silinerek kestirilir; böylece gölge, ışık farkı,
+    soluk kalem ve hafif bulanıklık ikili eşiğe göre çok daha az sorun çıkarır."""
+    gray = cv2.cvtColor(kagit, cv2.COLOR_BGR2GRAY)
+    cekirdek = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (31, 31))
+    arka = cv2.GaussianBlur(cv2.morphologyEx(gray, cv2.MORPH_CLOSE, cekirdek), (0, 0), 6)
+    oran = gray.astype(np.float32) / np.maximum(arka.astype(np.float32), 1.0)
+    return np.clip(1.0 - oran, 0.0, 1.0)
+
+
+def doluluk(koyuluk, cx, cy, r):
+    """Baloncuğun iç dairesindeki ortalama koyuluk (0..1)."""
     r = int(round(r * 0.8))
     cx, cy = int(round(cx)), int(round(cy))
-    h, w = thresh.shape
+    h, w = koyuluk.shape
     x1, x2 = max(0, cx - r), min(w, cx + r + 1)
     y1, y2 = max(0, cy - r), min(h, cy + r + 1)
-    patch = thresh[y1:y2, x1:x2] > 0
+    patch = koyuluk[y1:y2, x1:x2]
     if patch.size == 0:
         return 0.0
     m = disk(r)[(y1 - (cy - r)):(y2 - (cy - r)), (x1 - (cx - r)):(x2 - (cx - r))]
@@ -91,256 +211,221 @@ def doluluk(thresh, cx, cy, r):
     return float(patch[m].mean())
 
 
-def isaretlenler(oranlar):
-    """Eşiği aşan VE satırdaki en koyu baloncuğa yakın olanlar."""
+def isaretlenler(oranlar, taban):
+    """Boş baloncuk seviyesinin (taban) en az ISARET_FARKI kadar üstünde olan VE satırdaki
+    en koyunun %60'ından büyük olanlar işaretlidir."""
     if not oranlar:
         return []
-    mx = max(oranlar)
-    return [i for i, o in enumerate(oranlar) if o > A.ISARET_ESIGI and o >= 0.7 * mx]
+    fark = [o - taban for o in oranlar]
+    mx = max(fark)
+    return [i for i, f in enumerate(fark) if f >= A.ISARET_FARKI and f >= 0.6 * mx]
 
 
-def formu_coz(img, debug=False):
-    """Köşeleri bulur, düzleştirir, öğrenci numarasını ve her soru için seçimi döndürür."""
+def formu_coz(img, duzen, debug=False):
+    """Köşeleri bulur, düzleştirir; öğrenci numarasını ve her soru için seçimi döndürür.
+    secimler: her soru için tek harf ("A"), boş ("-") ya da çift işaret ("ÇİFT")."""
     kose = kose_bul(img)
     if kose is None:
-        print("4 köşe karesi bulunamadı. Kâğıdın dört köşesi görünsün, ışık yeterli olsun.")
-        return None
+        raise FormHatasi("4 köşe karesi bulunamadı. Kâğıdın dört köşesi görünsün, ışık yeterli olsun.")
 
-    M = cv2.getPerspectiveTransform(kose, np.float32(A.KOSELER))
-    kagit = cv2.warpPerspective(img, M, (A.W, A.H))
-
-    gray = cv2.GaussianBlur(cv2.cvtColor(kagit, cv2.COLOR_BGR2GRAY), (3, 3), 0)
-    thresh = cv2.adaptiveThreshold(
-        gray,
-        255,
-        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-        cv2.THRESH_BINARY_INV,
-        blockSize=31,
-        C=10,
-    )
+    kagit, thresh = duzelt(img, kose)
+    koy = koyuluk_haritasi(kagit)
 
     if debug:
         cv2.imwrite("debug_kagit.jpg", kagit)
         cv2.imwrite("debug_thresh.jpg", thresh)
+        cv2.imwrite("debug_koyuluk.jpg", (koy * 255).astype(np.uint8))
 
-    # ---- öğrenci numarası ----
+    id_oranlar = [[doluluk(koy, *duzen.id_merkez(h, r), duzen.id_r) for r in range(10)]
+                  for h in range(duzen.hane_sayisi)]
+    soru_oranlar = [[doluluk(koy, *duzen.soru_merkez(q, j), duzen.soru_r) for j in range(duzen.sik_sayisi)]
+                    for q in range(duzen.soru_sayisi)]
+
+    # "boş baloncuk" seviyesi: formdaki tüm baloncukların alt çeyreği (çoğu boş olduğu için güvenilir)
+    tum = [o for satir in id_oranlar + soru_oranlar for o in satir]
+    taban = float(np.percentile(tum, 25))
+
     ogr_no = ""
     belirsiz_haneler = []
-    for h in range(A.HANE_SAYISI):
-        oranlar = [doluluk(thresh, *A.id_merkez(h, r), A.ID_R) for r in range(10)]
-        isaretli = isaretlenler(oranlar)
+    for h, oranlar in enumerate(id_oranlar):
+        isaretli = isaretlenler(oranlar, taban)
         if len(isaretli) == 1:
             ogr_no += str(isaretli[0])
         else:
             ogr_no += "?"
             belirsiz_haneler.append(h + 1)
 
-    # ---- sorular ----
-    secimler = []  # her soru için: tek harf ("A"), boş ("-"), veya "ÇİFT"
-    for q in range(A.SORU_SAYISI):
-        oranlar = [doluluk(thresh, *A.soru_merkez(q, j), A.SORU_R) for j in range(A.SIK_SAYISI)]
-        isaretli = isaretlenler(oranlar)
+    secimler = []
+    for oranlar in soru_oranlar:
+        isaretli = isaretlenler(oranlar, taban)
         if len(isaretli) == 1:
-            secimler.append(A.SIKLAR[isaretli[0]])
+            secimler.append(duzen.siklar[isaretli[0]])
         elif len(isaretli) == 0:
             secimler.append("-")
         else:
             secimler.append("ÇİFT")
 
+    return {"kagit": kagit, "ogr_no": ogr_no, "belirsiz_haneler": belirsiz_haneler, "secimler": secimler}
+
+
+# ---------------------------------------------------------------- puanlama
+def degerlendir(secimler, anahtar, duzen):
+    """Seçimleri anahtarla karşılaştırır. anahtar: soru sayısı uzunluğunda metin, '-' = puanlanmaz.
+    Boş anahtar ('') verilirse hiçbir soru puanlanmaz."""
+    detay = []
+    dogru = yanlis = bos = cift = 0
+    for q, secim in enumerate(secimler):
+        dogru_harf = anahtar[q] if q < len(anahtar) else "-"
+        if dogru_harf not in duzen.siklar:
+            durum = "atla"
+        elif secim == "-":
+            durum, bos = "bos", bos + 1
+        elif secim == "ÇİFT":
+            durum, cift = "cift", cift + 1
+        elif secim == dogru_harf:
+            durum, dogru = "dogru", dogru + 1
+        else:
+            durum, yanlis = "yanlis", yanlis + 1
+        detay.append({"soru": q + 1, "secim": secim, "dogru": dogru_harf, "durum": durum})
+    toplam = dogru + yanlis + bos + cift
     return {
-        "kagit": kagit,
-        "ogr_no": ogr_no,
-        "belirsiz_haneler": belirsiz_haneler,
-        "secimler": secimler,
+        "dogru": dogru, "yanlis": yanlis, "bos": bos, "cift": cift, "toplam": toplam,
+        "yuzde": round(100 * dogru / toplam, 1) if toplam else None,
+        "detay": detay,
     }
 
 
-def anahtar_form_kaydet(img, debug=False):
-    """Okunan formu cevap anahtarı olarak kaydeder."""
-    sonuc = formu_coz(img, debug=debug)
-    if sonuc is None:
-        return
+# ---------------------------------------------------------------- görsel
+YESIL, KIRMIZI, SARI, MAVI = (0, 170, 0), (0, 0, 230), (0, 190, 230), (220, 120, 0)
 
-    harfler = []
-    for idx, s in enumerate(sonuc["secimler"], start=1):
-        if s in A.SIKLAR:
+
+def sonuc_ciz(kagit, ogr_no, secimler, anahtar, duzen):
+    """Düzleştirilmiş kâğıdın üzerine sonucu çizer (kopya üzerinde)."""
+    kagit = kagit.copy()
+    r = duzen.soru_r + 4
+    # öğrenci no: formda boş duran sağ üst alana yaz (kutuların ve etiketin üstüne binmesin)
+    cv2.putText(kagit, f"No: {ogr_no}", (440, 200), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (180, 30, 30), 2)
+
+    for q, secim in enumerate(secimler):
+        dogru_harf = anahtar[q] if q < len(anahtar) else "-"
+        secili = [duzen.siklar.index(secim)] if secim in duzen.siklar else []
+        if dogru_harf not in duzen.siklar:                      # anahtarsız / puanlanmayan: mavi
+            for j in secili:
+                cv2.circle(kagit, duzen.soru_merkez(q, j), r, MAVI, 2)
+            continue
+        dj = duzen.siklar.index(dogru_harf)
+        if secim == dogru_harf:
+            cv2.circle(kagit, duzen.soru_merkez(q, dj), r, YESIL, 2)
+        elif secim == "-":
+            cv2.circle(kagit, duzen.soru_merkez(q, dj), r, SARI, 2)
+        else:                                                   # yanlış / çift: işaretliyi kırmızı, doğruyu yeşil
+            cv2.circle(kagit, duzen.soru_merkez(q, dj), r, YESIL, 1)
+            if secim == "ÇİFT":
+                cv2.putText(kagit, "x", (duzen.soru_merkez(q, duzen.sik_sayisi - 1)[0] + 25,
+                                         duzen.soru_merkez(q, 0)[1] + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.6, KIRMIZI, 2)
+            for j in secili:
+                cv2.circle(kagit, duzen.soru_merkez(q, j), r, KIRMIZI, 2)
+
+    ozet = degerlendir(secimler, anahtar, duzen)
+    if ozet["toplam"]:
+        cv2.putText(kagit, f"{ozet['dogru']}/{ozet['toplam']}", (A.W - 220, 48), cv2.FONT_HERSHEY_SIMPLEX, 1.0, KIRMIZI, 2)
+    else:
+        okunan = sum(1 for x in secimler if x in duzen.siklar)
+        cv2.putText(kagit, f"Okunan: {okunan}/{duzen.soru_sayisi}", (A.W - 260, 48),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.85, MAVI, 2)
+    return kagit
+
+
+def anahtar_olustur(secimler, duzen):
+    """Doldurulmuş bir formdan cevap anahtarı çıkarır. Geçerli tek işaret yoksa '-' (puanlanmaz) yazar."""
+    harfler, uyarilar = [], []
+    for q, s in enumerate(secimler, start=1):
+        if s in duzen.siklar:
             harfler.append(s)
         else:
-            print(f"Uyarı: {idx}. soruda geçerli tek işaret yok ({s}), 'A' varsayıldı.")
-            harfler.append("A")
-
-    anahtar_str = "".join(harfler)
-    ANAHTAR_DOSYASI.write_text(
-        json.dumps({"anahtar": anahtar_str, "soru_sayisi": A.SORU_SAYISI}, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    print(f"Cevap anahtarı kaydedildi ({ANAHTAR_DOSYASI}): {anahtar_str}")
+            harfler.append("-")
+            uyarilar.append(q)
+    return "".join(harfler), uyarilar
 
 
-def aktif_anahtari_yukle(anahtarsiz=False):
-    if anahtarsiz:
-        return ""
-    if ANAHTAR_DOSYASI.exists():
-        try:
-            veri = json.loads(ANAHTAR_DOSYASI.read_text(encoding="utf-8"))
-            if veri.get("anahtar"):
-                return veri["anahtar"][:A.SORU_SAYISI]
-        except Exception:
-            pass
-    return A.ANAHTAR[:A.SORU_SAYISI]
-
-
-def oku(img, debug=False, anahtarsiz=False):
-    cozum = formu_coz(img, debug=debug)
-    if cozum is None:
-        return
-
-    kagit = cozum["kagit"]
-    ogr_no = cozum["ogr_no"]
-    belirsiz = cozum["belirsiz_haneler"]
-    secimler = cozum["secimler"]
-    anahtar = aktif_anahtari_yukle(anahtarsiz=anahtarsiz)
-
+# ---------------------------------------------------------------- komut satırı
+def cli_oku(img, duzen, anahtar, debug):
+    cozum = formu_coz(img, duzen, debug=debug)
+    ogr_no, secimler = cozum["ogr_no"], cozum["secimler"]
     print(f"Öğrenci No: {ogr_no}")
-    if belirsiz:
-        print(f"Uyarı: Öğrenci no'da okunamayan/çift işaretli haneler: {belirsiz}")
+    if cozum["belirsiz_haneler"]:
+        print(f"Uyarı: Öğrenci no'da okunamayan/çift işaretli haneler: {cozum['belirsiz_haneler']}")
 
-    # Öğrenci numarasını üst kısımda görünür alana yazdır
-    cv2.putText(
-        kagit,
-        f"No: {ogr_no}",
-        (85, 162),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.75,
-        (180, 30, 30),
-        2,
-    )
+    ozet = degerlendir(secimler, anahtar, duzen)
+    print("\nSoru | Seçilen | Doğru | Sonuç")
+    isaret = {"dogru": "✔", "yanlis": "✘", "cift": "✘ (çift)", "bos": "○ (boş)", "atla": "-"}
+    for d in ozet["detay"]:
+        print(f"{d['soru']:4d} | {d['secim']:7s} | {d['dogru']:5s} | {isaret[d['durum']]}")
+    if ozet["toplam"]:
+        print(f"\nPuan: {ozet['dogru']}/{ozet['toplam']}  (%{ozet['yuzde']:.0f}) | "
+              f"Yanlış: {ozet['yanlis']}, Boş: {ozet['bos']}, Çift: {ozet['cift']}")
 
-    if not anahtar:
-        print("\n[Anahtarsız Mod] Soru | Seçilen")
-        bos_adet = 0
-        cift_adet = 0
-        for q, secim in enumerate(secimler):
-            if secim == "-":
-                bos_adet += 1
-            elif secim == "ÇİFT":
-                cift_adet += 1
-            elif secim in A.SIKLAR:
-                j = A.SIKLAR.index(secim)
-                x, y = A.soru_merkez(q, j)
-                cv2.circle(kagit, (x, y), A.SORU_R + 4, (220, 120, 0), 2)
-            print(f"{q + 1:4d} | {secim}")
-
-        okunan_adet = A.SORU_SAYISI - bos_adet - cift_adet
-        print(f"\nÖzet: {okunan_adet} işaretli, {bos_adet} boş, {cift_adet} çift")
-        cv2.putText(
-            kagit,
-            f"Okunan: {okunan_adet}/{A.SORU_SAYISI}",
-            (A.W - 260, 48),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.85,
-            (220, 120, 0),
-            2,
-        )
-    else:
-        dogru = 0
-        yanlis = 0
-        bos = 0
-        toplam = len(anahtar)
-        print("\nSoru | Seçilen | Doğru | Sonuç")
-        for q in range(toplam):
-            secim = secimler[q]
-            dogru_harf = anahtar[q]
-            anahtar_idx = A.SIKLAR.index(dogru_harf)
-
-            if secim == "-":
-                bos += 1
-                ok = False
-                durum_ikon = "○"
-                renk = (0, 200, 220)   # sarı: boş
-            elif secim == dogru_harf:
-                dogru += 1
-                ok = True
-                durum_ikon = "✔"
-                renk = (0, 180, 0)     # yeşil: doğru
-            else:
-                yanlis += 1
-                ok = False
-                durum_ikon = "✘"
-                renk = (0, 0, 230)     # kırmızı: yanlış / çift
-
-            x, y = A.soru_merkez(q, anahtar_idx)
-            cv2.circle(kagit, (x, y), A.SORU_R + 4, renk, 2)
-            print(f"{q + 1:4d} | {secim:7s} | {dogru_harf:5s} | {durum_ikon}")
-
-        yuzde = (100 * dogru / toplam) if toplam > 0 else 0.0
-        print(f"\nPuan: {dogru}/{toplam}  (%{yuzde:.0f}) | Doğru: {dogru}, Yanlış: {yanlis}, Boş: {bos}")
-        cv2.putText(
-            kagit,
-            f"{dogru}/{toplam}",
-            (A.W - 220, 48),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            1.0,
-            (0, 0, 230),
-            2,
-        )
-
-    cv2.imwrite("sonuc.jpg", kagit)
-    cv2.imshow("sonuc (kapatmak icin bir tusa bas)", kagit)
-    cv2.waitKey(0)
-    cv2.destroyAllWindows()
+    sonuc = sonuc_ciz(cozum["kagit"], ogr_no, secimler, anahtar, duzen)
+    cv2.imwrite("sonuc.jpg", sonuc)
+    print("sonuc.jpg kaydedildi.")
+    try:
+        cv2.imshow("sonuc (kapatmak icin bir tusa bas)", sonuc)
+        cv2.waitKey(0)
+        cv2.destroyAllWindows()
+    except cv2.error:
+        pass
 
 
 def main():
-    if len(sys.argv) < 2:
-        print("Kullanım: python optik_okuma.py form.jpg [--anahtarsiz | --anahtar-form] [--debug]")
-        return
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("kaynak", help="resim dosyası, http video adresi ya da kamera numarası")
+    ap.add_argument("--soru", type=int, default=A.VARSAYILAN_SORU)
+    ap.add_argument("--sik", type=int, default=A.VARSAYILAN_SIK)
+    ap.add_argument("--hane", type=int, default=A.VARSAYILAN_HANE)
+    ap.add_argument("--anahtar", default="", help="doğru cevaplar, örn. BDAC...; '-' puanlanmaz")
+    ap.add_argument("--anahtarsiz", action="store_true")
+    ap.add_argument("--debug", action="store_true")
+    a = ap.parse_args()
 
-    bayraklar = {"--debug", "--anahtarsiz", "--anahtar-form"}
-    debug = "--debug" in sys.argv
-    anahtarsiz = "--anahtarsiz" in sys.argv
-    anahtar_form_modu = "--anahtar-form" in sys.argv
+    duzen = A.Duzen(a.soru, a.sik, a.hane)
+    anahtar = "" if a.anahtarsiz else a.anahtar.upper()
+    if anahtar and not duzen.anahtar_gecerli_mi(anahtar.ljust(duzen.soru_sayisi, "-")):
+        sys.exit(f"Anahtar geçersiz: {duzen.soru_sayisi} karakter, yalnızca {duzen.siklar} ve '-' olabilir.")
 
-    args = [a for a in sys.argv[1:] if a not in bayraklar]
-    if not args:
-        print("Kaynak belirtilmedi.")
-        return
-    kaynak = args[0]
+    def isle(frame):
+        try:
+            cli_oku(kucult(frame), duzen, anahtar, a.debug)
+        except FormHatasi as e:
+            print(e)
 
-    def kare_isle(frame):
-        if anahtar_form_modu:
-            anahtar_form_kaydet(frame, debug=debug)
-        else:
-            oku(frame, debug=debug, anahtarsiz=anahtarsiz)
-
-    if kaynak.startswith("http") or kaynak.isdigit():
-        cap = cv2.VideoCapture(int(kaynak) if kaynak.isdigit() else kaynak)
+    if a.kaynak.startswith("http") or a.kaynak.isdigit():
+        cap = cv2.VideoCapture(int(a.kaynak) if a.kaynak.isdigit() else a.kaynak)
         while True:
             ok, frame = cap.read()
             if not ok:
                 print("Görüntü alınamadı.")
                 break
             goster = frame.copy()
-            kose = kose_bul(frame)
+            kose = kose_bul(kucult(frame))
             if kose is not None:
-                cv2.polylines(goster, [kose.astype(int)], True, (0, 255, 0), 3)
+                olcek = frame.shape[1] / kucult(frame).shape[1]
+                cv2.polylines(goster, [(kose * olcek).astype(int)], True, (0, 255, 0), 3)
             cv2.imshow("canli  (s: oku, q: cik)", goster)
             tus = cv2.waitKey(1) & 0xFF
             if tus == ord("s"):
                 cap.release()
                 cv2.destroyAllWindows()
-                kare_isle(frame)
+                isle(frame)
                 return
             if tus == ord("q"):
                 break
         cap.release()
         cv2.destroyAllWindows()
     else:
-        img = cv2.imread(kaynak)
+        img = cv2.imread(a.kaynak)
         if img is None:
-            print("Dosya açılamadı:", kaynak)
-            return
-        kare_isle(img)
+            sys.exit(f"Dosya açılamadı: {a.kaynak}")
+        isle(img)
 
 
 if __name__ == "__main__":
