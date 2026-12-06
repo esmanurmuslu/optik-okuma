@@ -216,7 +216,7 @@ def isaretlenler(oranlar, taban):
         return []
     fark = [o - taban for o in oranlar]
     mx = max(fark)
-    return [i for i, f in enumerate(fark) if f >= A.ISARET_FARKI and f >= 0.6 * mx]
+    return [i for i, f in enumerate(fark) if f >= A.ISARET_FARKI and f >= 0.72 * mx]
 
 
 def supheli_analiz(oranlar, taban, isaretli_idx):
