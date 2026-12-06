@@ -23,9 +23,6 @@ function toast(mesaj, hata = false) {
   toastZamani = setTimeout(() => (t.className = "toast"), 3500);
 }
 
-/* Yüklemeden önce fotoğrafı tarayıcıda JPEG'e çevirir ve küçültür.
-   Neden: iPhone/bazı Android galerileri HEIC verir (sunucu açamayabilir) ve 8-12 MB'lık dosyalar yavaş yüklenir.
-   Tarayıcı dosyayı çözemezse (ör. masaüstü Chrome + HEIC) orijinali gönderilir; sunucu HEIC'i de açabilir. */
 async function fotoHazirla(dosya) {
   try {
     const bmp = await createImageBitmap(dosya, { imageOrientation: "from-image" });
@@ -120,7 +117,7 @@ async function anaSayfa() {
 }
 
 /* ============================================================ sınav sayfası */
-let S = null;   // { sinav, anahtar: [harf|'-'], sekme, kirli }
+let S = null;
 
 async function sinavSayfasi(id) {
   app.innerHTML = `<p class="soluk">Yükleniyor…</p>`;
@@ -269,10 +266,35 @@ async function tekTara(dosya) {
 }
 
 /* ------------------------------------------------------------ sonuç kartı (tarama + ayrıntı penceresi) */
+function pipelineHtml(s, r) {
+  if (!r.adimlar_var) return "";
+  const adimlar = [
+    { kod: "adim1_kose", baslik: "1. Köşe Tespiti", aciklama: "4 siyah referans karesi ve perspektif çerçevesi bulundu." },
+    { kod: "adim2_duz", baslik: "2. Perspektif Düzeltme", aciklama: "Homography dönüşümüyle kâğıt kuşbakışı düzleme oturtuldu." },
+    { kod: "adim3_arka", baslik: "3. Morfolojik Arka Plan", aciklama: "31×31 Closing ile kalem izleri silinip gölge haritası çıkarıldı." },
+    { kod: "adim4_koyuluk", baslik: "4. Koyuluk Haritası", aciklama: "Arka plan normalizasyonu sonrası gölgeden arındırılmış sinyal." },
+  ];
+  return `
+    <details class="pipeline-kutu">
+      <summary>Görüntü İşleme Aşamalarını Gör (4 Adım)</summary>
+      <div class="pipeline-grid">
+        ${adimlar.map(a => `
+          <figure class="pipeline-kart">
+            <a href="/api/sinavlar/${s.id}/sonuclar/${r.id}/adim/${a.kod}.jpg" target="_blank" rel="noopener" title="Büyütmek için tıkla">
+              <img loading="lazy" src="/api/sinavlar/${s.id}/sonuclar/${r.id}/adim/${a.kod}.jpg" alt="${esc(a.baslik)}">
+            </a>
+            <figcaption><b>${esc(a.baslik)}</b><span>${esc(a.aciklama)}</span></figcaption>
+          </figure>
+        `).join("")}
+      </div>
+    </details>`;
+}
+
 function sonucKarti(r) {
   const s = S.sinav;
   const puanli = r.toplam > 0;
   const belirsiz = r.belirsiz_haneler.length > 0;
+  const supheliler = r.supheli_sorular || [];
   const yanlisler = r.detay ? r.detay.filter(d => d.durum === "yanlis" || d.durum === "cift") : [];
   return `
     <div class="sonuc-ust">
@@ -282,13 +304,15 @@ function sonucKarti(r) {
     ${puanli ? `<div class="sayilar"><span class="sayi d">Doğru ${r.dogru}</span><span class="sayi y">Yanlış ${r.yanlis}</span>
       <span class="sayi b">Boş ${r.bos}</span>${r.cift ? `<span class="sayi y">Çift işaret ${r.cift}</span>` : ""}</div>` : ""}
     ${belirsiz ? `<p class="uyari">Öğrenci numarasında okunamayan hane var (${r.belirsiz_haneler.join(", ")}. hane). Aşağıdan elle düzelt.</p>` : ""}
+    ${supheliler.length ? `<p class="uyari"><b>Şüpheli / silinti izi tespit edilen sorular:</b> ${supheliler.map(x => `${x.soru}. soru (${esc(x.neden)})`).join(" · ")}</p>` : ""}
     <div class="no-duzenle"><label for="no_${r.id}"><b>Öğrenci no</b></label>
       <input id="no_${r.id}" type="text" inputmode="numeric" maxlength="${s.hane_sayisi}" value="${esc(r.ogr_no)}" class="${belirsiz ? "belirsiz" : ""}">
       <button class="btn ikincil" data-islem="no">Kaydet</button></div>
     <a href="/api/sinavlar/${s.id}/sonuclar/${r.id}/resim.jpg?t=${Date.now()}" target="_blank" rel="noopener" title="Büyütmek için dokun">
       <img class="kagit" loading="lazy" alt="Okunan kâğıt: yeşil doğru, kırmızı yanlış, sarı boş" src="/api/sinavlar/${s.id}/sonuclar/${r.id}/resim.jpg?t=${Date.now()}"></a>
-    <p class="soluk" style="margin:0">Yeşil halka: doğru · Kırmızı: yanlış işaret (ince yeşil: doğrusu) · Sarı: boş bırakılan (doğrusu)</p>
+    <p class="soluk" style="margin:0">Yeşil halka: doğru · Kırmızı: yanlış işaret (ince yeşil: doğrusu) · Sarı: boş bırakılan · Turuncu (?): silinti/şüpheli iz</p>
     ${yanlisler.length ? `<p class="soluk">Yanlış: ${yanlisler.map(d => `${d.soru}(${d.secim === "ÇİFT" ? "çift" : d.secim}→${d.dogru})`).join(" · ")}</p>` : ""}
+    ${pipelineHtml(s, r)}
     <div class="btnler"><button class="btn tehlike" data-islem="sil">Bu okumayı sil</button></div>`;
 }
 

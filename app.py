@@ -70,9 +70,12 @@ def sinav_json(sinav, ozet=True):
 def sonuc_json(sinav, sonuc):
     d = duzen_of(sinav)
     ozet = O.degerlendir(sonuc["secimler"], sinav["anahtar"], d)
+    adim_mevcut = (TARAMA_DIR / sinav["id"] / f"{sonuc['id']}_adim1_kose.jpg").exists()
     return {
         "id": sonuc["id"], "ogr_no": sonuc["ogr_no"], "zaman": sonuc["zaman"],
         "belirsiz_haneler": sonuc["belirsiz_haneler"], "secimler": sonuc["secimler"],
+        "supheli_sorular": sonuc.get("supheli_sorular", []),
+        "adimlar_var": adim_mevcut,
         **ozet,
     }
 
@@ -147,13 +150,13 @@ def sinav_olustur():
         soru, sik = int(veri.get("soru_sayisi", 0)), int(veri.get("sik_sayisi", 0))
         hane = int(veri.get("hane_sayisi", A.VARSAYILAN_HANE))
         d = A.Duzen(soru, sik, hane)
-    except (TypeError, ValueError) as e:      # DuzenHatasi de ValueError'dır
+    except (TypeError, ValueError) as e:
         return hata(str(e) if isinstance(e, A.DuzenHatasi) else "Sayıları kontrol edin.")
     ad = str(veri.get("ad", "")).strip()[:60] or f"Sınav {datetime.now():%d.%m.%Y %H:%M}"
     sinav = {
         "id": uuid.uuid4().hex[:8], "ad": ad,
         "soru_sayisi": d.soru_sayisi, "sik_sayisi": d.sik_sayisi, "hane_sayisi": d.hane_sayisi,
-        "anahtar": "-" * d.soru_sayisi,       # '-' = henüz girilmedi / puanlanmaz
+        "anahtar": "-" * d.soru_sayisi,
         "olusturma": datetime.now().isoformat(timespec="seconds"),
         "sonuclar": [],
     }
@@ -220,17 +223,26 @@ def yuklenen_foto():
 def tara(sid):
     sinav = sinav_yukle(sid)
     try:
-        cozum = O.formu_coz(yuklenen_foto(), duzen_of(sinav))
+        cozum = O.formu_coz(yuklenen_foto(), duzen_of(sinav), adimlar=True)
     except O.FormHatasi as e:
         return hata(str(e), 422)
 
     rid = uuid.uuid4().hex[:8]
     klasor = TARAMA_DIR / sid
     klasor.mkdir(exist_ok=True)
-    cv2.imwrite(str(klasor / f"{rid}.jpg"), cozum["kagit"], [cv2.IMWRITE_JPEG_QUALITY, 88])   # düzleştirilmiş, işaretsiz
+    cv2.imwrite(str(klasor / f"{rid}.jpg"), cozum["kagit"], [cv2.IMWRITE_JPEG_QUALITY, 88])
+
+    # 4 aşamalı görüntü işleme çıktılarını kaydet
+    for adim_adi, gorsel in cozum.get("adim_gorselleri", {}).items():
+        cv2.imwrite(str(klasor / f"{rid}_{adim_adi}.jpg"), gorsel, [cv2.IMWRITE_JPEG_QUALITY, 80])
+
     sonuc = {
-        "id": rid, "ogr_no": cozum["ogr_no"], "belirsiz_haneler": cozum["belirsiz_haneler"],
-        "secimler": cozum["secimler"], "zaman": datetime.now().isoformat(timespec="seconds"),
+        "id": rid,
+        "ogr_no": cozum["ogr_no"],
+        "belirsiz_haneler": cozum["belirsiz_haneler"],
+        "secimler": cozum["secimler"],
+        "supheli_sorular": cozum["supheli_sorular"],
+        "zaman": datetime.now().isoformat(timespec="seconds"),
     }
     with kilit:
         sinav = sinav_yukle(sid)
@@ -258,7 +270,7 @@ def sonuclar(sid):
     sinav = sinav_yukle(sid)
     liste = [sonuc_json(sinav, s) for s in sinav["sonuclar"]]
     for s in liste:
-        s["detay"] = None       # liste hafif kalsın; ayrıntı tek tek istenir
+        s["detay"] = None
     return jsonify(liste[::-1])
 
 
@@ -285,9 +297,29 @@ def sonuc_resim(sid, rid):
     kagit = cv2.imread(str(TARAMA_DIR / sid / f"{rid}.jpg"))
     if kagit is None:
         abort(404)
-    cizim = O.sonuc_ciz(kagit, sonuc["ogr_no"], sonuc["secimler"], sinav["anahtar"], duzen_of(sinav))
+    cizim = O.sonuc_ciz(
+        kagit,
+        sonuc["ogr_no"],
+        sonuc["secimler"],
+        sinav["anahtar"],
+        duzen_of(sinav),
+        sonuc.get("supheli_sorular", []),
+    )
     ok, buf = cv2.imencode(".jpg", cizim, [cv2.IMWRITE_JPEG_QUALITY, 85])
     return Response(buf.tobytes(), mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/sinavlar/<sid>/sonuclar/<rid>/adim/<adim_adi>.jpg")
+def sonuc_adim_resim(sid, rid, adim_adi):
+    """Görüntü işleme hattının ara aşama görselini döndürür."""
+    if adim_adi not in ("adim1_kose", "adim2_duz", "adim3_arka", "adim4_koyuluk") or not rid.isalnum():
+        abort(404)
+    sinav = sinav_yukle(sid)
+    sonuc_bul(sinav, rid)
+    dosya = TARAMA_DIR / sid / f"{rid}_{adim_adi}.jpg"
+    if not dosya.exists():
+        abort(404)
+    return send_file(dosya, mimetype="image/jpeg")
 
 
 @app.patch("/api/sinavlar/<sid>/sonuclar/<rid>")
@@ -314,6 +346,8 @@ def sonuc_sil(sid, rid):
         sinav["sonuclar"] = [s for s in sinav["sonuclar"] if s["id"] != rid]
         sinav_kaydet(sinav)
         (TARAMA_DIR / sid / f"{rid}.jpg").unlink(missing_ok=True)
+        for adim_adi in ("adim1_kose", "adim2_duz", "adim3_arka", "adim4_koyuluk"):
+            (TARAMA_DIR / sid / f"{rid}_{adim_adi}.jpg").unlink(missing_ok=True)
     return "", 204
 
 
@@ -347,7 +381,7 @@ def yerel_ip():
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8080))   # başka portta açmak için: PORT=9000 python app.py
+    port = int(os.environ.get("PORT", 8080))
     print(f"\n  Bilgisayardan : http://localhost:{port}")
     print(f"  Telefondan    : http://{yerel_ip()}:{port}   (aynı Wi-Fi'de olmalı)\n")
     app.run(host="0.0.0.0", port=port, debug=False, threaded=True)
