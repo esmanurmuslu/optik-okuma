@@ -110,7 +110,7 @@ async function anaSayfa() {
     const liste = await api("/api/sinavlar");
     $("#liste").innerHTML = liste.length ? liste.map(s => `
       <li><a href="#/sinav/${s.id}">
-        <span><b>${esc(s.ad)}</b><span class="soluk">${s.soru_sayisi} soru · ${s.sik_sayisi} şık · ${s.tarama_sayisi} kâğıt okundu</span></span>
+        <span><b>${esc(s.ad)}</b><span class="soluk">${s.soru_sayisi} soru · ${s.sik_sayisi} şık · ${s.tarama_sayisi} kâğıt okundu${s.ogrenci_sayisi ? ` · ${s.ogrenci_sayisi} kayıtlı öğrenci` : ""}</span></span>
         <span class="rozet">${s.anahtar_hazir ? "anahtar hazır" : "anahtar yok"}</span>
       </a></li>`).join("") : `<li class="soluk">Henüz sınav yok. Yukarıdan oluştur.</li>`;
   } catch (e) { toast(e.message, true); }
@@ -133,10 +133,12 @@ function cizSinav() {
   app.innerHTML = `
     <a href="#/">← Tüm sınavlar</a>
     <h1>${esc(s.ad)}</h1>
-    <div class="soluk">${s.soru_sayisi} soru · ${s.sik_sayisi} şık (${s.siklar.split("").join(" ")}) · ${s.hane_sayisi} haneli öğrenci no</div>
+    <div class="soluk">${s.soru_sayisi} soru · ${s.sik_sayisi} şık (${s.siklar.split("").join(" ")}) · ${s.hane_sayisi} haneli öğrenci no${s.ogrenci_sayisi ? ` · <b>${s.ogrenci_sayisi} öğrenci yüklü</b>` : ""}</div>
     <div class="btnler">
       <a class="btn ikincil" href="/sinavlar/${s.id}/form.pdf" target="_blank" rel="noopener">Formu aç / yazdır (PDF)</a>
       <a class="btn ikincil" href="/sinavlar/${s.id}/form.png?indir=1">PNG indir</a>
+      <label class="btn ikincil" for="sinifDosya">📋 ${s.ogrenci_sayisi ? `Sınıf Listesini Güncelle (${s.ogrenci_sayisi})` : "Sınıf Listesi Yükle (.xlsx / .csv)"}</label>
+      <input id="sinifDosya" class="dosya-gizli" type="file" accept=".xlsx,.csv,.txt">
     </div>
     <div class="sekmeler" role="tablist">
       <button role="tab" data-sekme="anahtar">1 · Anahtar</button>
@@ -144,6 +146,21 @@ function cizSinav() {
       <button role="tab" data-sekme="sonuc">3 · Sonuçlar</button>
     </div>
     <div id="sekme"></div>`;
+
+  $("#sinifDosya").addEventListener("change", async ev => {
+    const f = ev.target.files[0];
+    if (!f) return;
+    toast("Sınıf listesi yükleniyor…");
+    try {
+      const fd = new FormData();
+      fd.append("dosya", f);
+      S.sinav = await api(`/api/sinavlar/${s.id}/ogrenciler`, { method: "POST", body: fd });
+      toast(`${S.sinav.ogrenci_sayisi} öğrenci başarıyla eşleştirildi!`);
+      cizSinav();
+    } catch (e) { toast(e.message, true); }
+    ev.target.value = "";
+  });
+
   $$(".sekmeler button").forEach(b => b.addEventListener("click", () => sekmeGit(b.dataset.sekme)));
   sekmeGit(S.sekme);
 }
@@ -260,7 +277,7 @@ async function tekTara(dosya) {
     kutu.innerHTML = sonucKarti(r);
     sonucOlaylari(kutu, r, () => { kutu.remove(); });
     if (r.guncellendi) {
-      toast(`${r.ogr_no} numaralı öğrencinin mevcut kaydı güncellendi.`);
+      toast(`${r.ogr_no}${r.ad_soyad ? ` (${r.ad_soyad})` : ""} numaralı öğrencinin mevcut kaydı güncellendi.`);
     }
   } catch (e) {
     kutu.className = "kart uyari hata";
@@ -299,11 +316,13 @@ function sonucKarti(r) {
   const belirsiz = r.belirsiz_haneler.length > 0;
   const supheliler = r.supheli_sorular || [];
   const yanlisler = r.detay ? r.detay.filter(d => d.durum === "yanlis" || d.durum === "cift") : [];
+  const adSoyad = r.ad_soyad || (s.ogrenciler && s.ogrenciler[r.ogr_no]) || "";
   return `
     <div class="sonuc-ust">
       ${puanli ? `<div class="puan">${r.dogru}<small> / ${r.toplam}</small></div><div class="soluk">%${r.yuzde}</div>`
                : `<div class="soluk">Anahtar yok: ${r.secimler.filter(x => s.siklar.includes(x)).length} / ${s.soru_sayisi} soru işaretli okundu</div>`}
     </div>
+    ${adSoyad ? `<p style="margin:4px 0 8px;font-size:1.05rem"><b>Öğrenci:</b> ${esc(adSoyad)}</p>` : ""}
     ${puanli ? `<div class="sayilar"><span class="sayi d">Doğru ${r.dogru}</span><span class="sayi y">Yanlış ${r.yanlis}</span>
       <span class="sayi b">Boş ${r.bos}</span>${r.cift ? `<span class="sayi y">Çift işaret ${r.cift}</span>` : ""}</div>` : ""}
     ${belirsiz ? `<p class="uyari">Öğrenci numarasında okunamayan hane var (${r.belirsiz_haneler.join(", ")}. hane). Aşağıdan elle düzelt.</p>` : ""}
@@ -322,8 +341,8 @@ function sonucKarti(r) {
 function sonucOlaylari(kok, r, silinince) {
   kok.querySelector('[data-islem="no"]').addEventListener("click", async () => {
     try {
-      await api(`/api/sinavlar/${S.sinav.id}/sonuclar/${r.id}`, jsonOpt("PATCH", { ogr_no: kok.querySelector("input").value.trim() }));
-      toast("Öğrenci no güncellendi");
+      const guncel = await api(`/api/sinavlar/${S.sinav.id}/sonuclar/${r.id}`, jsonOpt("PATCH", { ogr_no: kok.querySelector("input").value.trim() }));
+      toast(guncel.ad_soyad ? `Güncellendi: ${guncel.ad_soyad}` : "Öğrenci no güncellendi");
       kok.querySelector("input").classList.remove("belirsiz");
     } catch (e) { toast(e.message, true); }
   });
@@ -343,8 +362,16 @@ async function sonucSekmesi() {
   $("#sekme").innerHTML = `<p class="soluk">Yükleniyor…</p>`;
   let liste;
   try { liste = await api(`/api/sinavlar/${s.id}/sonuclar`); } catch (e) { toast(e.message, true); return; }
+
+  const ogrenciler = s.ogrenciler || {};
+  const listeVar = Object.keys(ogrenciler).length > 0;
+  const okunanNolar = new Set(liste.map(r => r.ogr_no));
+  const eksikOgrenciler = Object.entries(ogrenciler).filter(([no]) => !okunanNolar.has(no));
+
   if (!liste.length) {
-    $("#sekme").innerHTML = `<div class="kart"><p>Henüz okunan kâğıt yok.</p><button class="btn" id="gotara">Kâğıt okut</button></div>`;
+    $("#sekme").innerHTML = `
+      <div class="kart"><p>Henüz okunan kâğıt yok.</p><button class="btn" id="gotara">Kâğıt okut</button></div>
+      ${eksikOgrenciler.length ? `<div class="kart"><b>Sınıf Listesi (${eksikOgrenciler.length} öğrenci bekliyor)</b><p class="soluk" style="margin-bottom:0">${eksikOgrenciler.map(([no, ad]) => `${esc(no)} (${esc(ad)})`).join(", ")}</p></div>` : ""}`;
     $("#gotara").addEventListener("click", () => sekmeGit("tara"));
     return;
   }
@@ -356,12 +383,21 @@ async function sonucSekmesi() {
       <div class="btnler"><a class="btn" href="/sinavlar/${s.id}/sonuclar.csv">Excel / CSV indir</a></div>
     </div>
     <div class="kart" style="padding:6px 10px;overflow-x:auto">
-      <table><thead><tr><th>Öğrenci no</th><th class="sag">Doğru</th><th class="sag">Yanlış</th><th class="sag">Boş</th><th class="sag">%</th></tr></thead>
-      <tbody>${liste.map(r => `
+      <table><thead><tr><th>Öğrenci no</th>${listeVar ? "<th>Ad Soyad</th>" : ""}<th class="sag">Doğru</th><th class="sag">Yanlış</th><th class="sag">Boş</th><th class="sag">%</th></tr></thead>
+      <tbody>${liste.map(r => {
+        const adSoyad = r.ad_soyad || ogrenciler[r.ogr_no] || "";
+        return `
         <tr data-id="${r.id}"><td class="${r.belirsiz_haneler.length ? "belirsiz" : ""}">${esc(r.ogr_no)}</td>
+          ${listeVar ? `<td>${adSoyad ? esc(adSoyad) : `<span class="soluk">Listede yok</span>`}</td>` : ""}
           <td class="sag">${r.toplam ? r.dogru : "–"}</td><td class="sag">${r.toplam ? r.yanlis + r.cift : "–"}</td>
-          <td class="sag">${r.toplam ? r.bos : "–"}</td><td class="sag"><b>${r.toplam ? r.yuzde : "–"}</b></td></tr>`).join("")}</tbody></table>
+          <td class="sag">${r.toplam ? r.bos : "–"}</td><td class="sag"><b>${r.toplam ? r.yuzde : "–"}</b></td></tr>`;
+      }).join("")}</tbody></table>
     </div>
+    ${eksikOgrenciler.length ? `
+      <details class="kart" style="margin-top:12px">
+        <summary style="cursor:pointer;font-weight:600">Kâğıdı Okunmayan / Sınava Girmeyen Öğrenciler (${eksikOgrenciler.length})</summary>
+        <ul style="margin:8px 0 0;padding-left:18px">${eksikOgrenciler.map(([no, ad]) => `<li>${esc(no)} – ${esc(ad)}</li>`).join("")}</ul>
+      </details>` : ""}
     <p class="soluk">Ayrıntı ve düzeltme için satıra dokun.</p>`;
   $$("tbody tr").forEach(tr => tr.addEventListener("click", async () => {
     try {

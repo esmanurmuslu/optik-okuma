@@ -12,6 +12,7 @@ import csv
 import io
 import json
 import os
+import re
 import socket
 import threading
 import uuid
@@ -64,6 +65,8 @@ def sinav_json(sinav, ozet=True):
     cikti["siklar"] = "ABCDEFGH"[:sinav["sik_sayisi"]]
     cikti["anahtar_hazir"] = any(c != "-" for c in sinav["anahtar"])
     cikti["tarama_sayisi"] = len(sinav["sonuclar"])
+    cikti["ogrenciler"] = sinav.get("ogrenciler", {})
+    cikti["ogrenci_sayisi"] = len(cikti["ogrenciler"])
     return cikti
 
 
@@ -71,9 +74,14 @@ def sonuc_json(sinav, sonuc):
     d = duzen_of(sinav)
     ozet = O.degerlendir(sonuc["secimler"], sinav["anahtar"], d)
     adim_mevcut = (TARAMA_DIR / sinav["id"] / f"{sonuc['id']}_adim1_kose.jpg").exists()
+    ogrenciler = sinav.get("ogrenciler", {})
     return {
-        "id": sonuc["id"], "ogr_no": sonuc["ogr_no"], "zaman": sonuc["zaman"],
-        "belirsiz_haneler": sonuc["belirsiz_haneler"], "secimler": sonuc["secimler"],
+        "id": sonuc["id"],
+        "ogr_no": sonuc["ogr_no"],
+        "ad_soyad": ogrenciler.get(sonuc["ogr_no"], ""),
+        "zaman": sonuc["zaman"],
+        "belirsiz_haneler": sonuc["belirsiz_haneler"],
+        "secimler": sonuc["secimler"],
         "supheli_sorular": sonuc.get("supheli_sorular", []),
         "adimlar_var": adim_mevcut,
         **ozet,
@@ -158,6 +166,7 @@ def sinav_olustur():
         "soru_sayisi": d.soru_sayisi, "sik_sayisi": d.sik_sayisi, "hane_sayisi": d.hane_sayisi,
         "anahtar": "-" * d.soru_sayisi,
         "olusturma": datetime.now().isoformat(timespec="seconds"),
+        "ogrenciler": {},
         "sonuclar": [],
     }
     with kilit:
@@ -192,6 +201,131 @@ def anahtar_kaydet(sid):
         if not duzen_of(sinav).anahtar_gecerli_mi(anahtar):
             return hata("Anahtar geçersiz.")
         sinav["anahtar"] = anahtar
+        sinav_kaydet(sinav)
+    return jsonify(sinav_json(sinav))
+
+
+# ---------------------------------------------------------------- sınıf listesi (.xlsx / .csv)
+def _sinif_satirlarini_ayristir(satirlar, hane_sayisi):
+    """Başlıklı veya başlıksız tablo satırlarından {ogr_no: ad_soyad} sözlüğü üretir."""
+    temiz_satirlar = []
+    for s in satirlar:
+        hucreler = [str(c).strip() if c is not None else "" for c in s]
+        if any(hucreler):
+            temiz_satirlar.append(hucreler)
+    if not temiz_satirlar:
+        return {}
+
+    ilk = [h.lower().replace("ı", "i").replace("ö", "o").replace("ü", "u").replace("ş", "s").replace("ğ", "g").replace("ç", "c")
+           for h in temiz_satirlar[0]]
+    no_idx = ad_idx = soyad_idx = None
+    baslik_var = False
+
+    for i, h in enumerate(ilk):
+        if any(k in h for k in ("no", "numara", "id")):
+            no_idx = i
+            baslik_var = True
+        elif "soyad" in h:
+            soyad_idx = i
+            baslik_var = True
+        elif "ad" in h or "isim" in h:
+            ad_idx = i
+            baslik_var = True
+
+    veri_satirlari = temiz_satirlar[1:] if baslik_var else temiz_satirlar
+    ogrenciler = {}
+
+    for satir in veri_satirlari:
+        ogr_no = ""
+        if no_idx is not None and no_idx < len(satir):
+            ham_no = re.sub(r"\.0$", "", satir[no_idx])
+            ogr_no = re.sub(r"\D", "", ham_no)
+        else:
+            for c in satir:
+                ham_no = re.sub(r"\.0$", "", c)
+                rakamlar = re.sub(r"\D", "", ham_no)
+                if len(rakamlar) == hane_sayisi:
+                    ogr_no = rakamlar
+                    break
+
+        if len(ogr_no) != hane_sayisi:
+            continue
+
+        parcalar = []
+        if ad_idx is not None and ad_idx < len(satir) and satir[ad_idx]:
+            parcalar.append(satir[ad_idx])
+        if soyad_idx is not None and soyad_idx < len(satir) and satir[soyad_idx]:
+            parcalar.append(satir[soyad_idx])
+        if not parcalar:
+            for i, c in enumerate(satir):
+                if i == no_idx:
+                    continue
+                temiz = re.sub(r"\.0$", "", c)
+                if temiz and not temiz.isdigit():
+                    parcalar.append(temiz)
+
+        ad_soyad = " ".join(" ".join(parcalar).split())[:80]
+        if ad_soyad:
+            ogrenciler[ogr_no] = ad_soyad
+
+    return ogrenciler
+
+
+@app.post("/api/sinavlar/<sid>/ogrenciler")
+def sinif_listesi_yukle(sid):
+    sinav = sinav_yukle(sid)
+    dosya = request.files.get("dosya")
+    if dosya is None or not dosya.filename:
+        return hata("Lütfen .xlsx veya .csv uzantılı bir sınıf listesi seçin.")
+
+    ad = dosya.filename.lower()
+    icerik = dosya.read()
+    satirlar = []
+
+    if ad.endswith(".xlsx"):
+        try:
+            import openpyxl
+        except ImportError:
+            return hata("Sunucuda openpyxl kütüphanesi kurulu değil. Terminalde 'pip install openpyxl' çalıştırın.", 500)
+        try:
+            wb = openpyxl.load_workbook(io.BytesIO(icerik), read_only=True, data_only=True)
+            ws = wb.active
+            satirlar = list(ws.iter_rows(values_only=True))
+            wb.close()
+        except Exception:
+            return hata("Excel (.xlsx) dosyası okunamadı. Dosyanın bozuk olmadığından emin olun.")
+    elif ad.endswith(".csv") or ad.endswith(".txt"):
+        metin = None
+        for enc in ("utf-8-sig", "cp1254", "latin-1"):
+            try:
+                metin = icerik.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if metin is None:
+            return hata("CSV dosyasının karakter kodlaması okunamadı.")
+        ayrac = ";" if metin.count(";") >= metin.count(",") else ","
+        satirlar = list(csv.reader(io.StringIO(metin), delimiter=ayrac))
+    else:
+        return hata("Desteklenmeyen dosya formatı. Yalnızca .xlsx veya .csv yükleyebilirsiniz.")
+
+    ogrenciler = _sinif_satirlarini_ayristir(satirlar, sinav["hane_sayisi"])
+    if not ogrenciler:
+        return hata(f"Dosyada {sinav['hane_sayisi']} haneli öğrenci numarası ve ad-soyad eşleşmesi bulunamadı.")
+
+    with kilit:
+        sinav = sinav_yukle(sid)
+        sinav["ogrenciler"] = ogrenciler
+        sinav_kaydet(sinav)
+
+    return jsonify(sinav_json(sinav))
+
+
+@app.delete("/api/sinavlar/<sid>/ogrenciler")
+def sinif_listesi_sil(sid):
+    with kilit:
+        sinav = sinav_yukle(sid)
+        sinav["ogrenciler"] = {}
         sinav_kaydet(sinav)
     return jsonify(sinav_json(sinav))
 
@@ -371,16 +505,18 @@ def sonuclar_csv(sid):
     """Excel'de (Türkçe) doğrudan açılır: ; ayracı + UTF-8 BOM."""
     sinav = sinav_yukle(sid)
     d = duzen_of(sinav)
+    ogrenciler = sinav.get("ogrenciler", {})
     cikti = io.StringIO()
     w = csv.writer(cikti, delimiter=";")
-    w.writerow(["Öğrenci No", "Doğru", "Yanlış", "Boş", "Çift işaret", "Puan (%)", "Zaman"]
+    w.writerow(["Öğrenci No", "Ad Soyad", "Doğru", "Yanlış", "Boş", "Çift işaret", "Puan (%)", "Zaman"]
                + [f"S{i}" for i in range(1, d.soru_sayisi + 1)])
-    w.writerow(["ANAHTAR", "", "", "", "", "", ""] + list(sinav["anahtar"]))
+    w.writerow(["ANAHTAR", "", "", "", "", "", "", ""] + list(sinav["anahtar"]))
     for s in sinav["sonuclar"]:
         o = O.degerlendir(s["secimler"], sinav["anahtar"], d)
-        w.writerow([s["ogr_no"], o["dogru"], o["yanlis"], o["bos"], o["cift"],
+        ad_soyad = ogrenciler.get(s["ogr_no"], "")
+        w.writerow([s["ogr_no"], ad_soyad, o["dogru"], o["yanlis"], o["bos"], o["cift"],
                     "" if o["yuzde"] is None else str(o["yuzde"]).replace(".", ","), s["zaman"]] + s["secimler"])
-    veri = "﻿" + cikti.getvalue()
+    veri = "\ufeff" + cikti.getvalue()
     return Response(veri, mimetype="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="sonuclar_{sid}.csv"'})
 
