@@ -321,7 +321,6 @@ function sonucKarti(r) {
   const s = S.sinav;
   const puanli = r.toplam > 0;
   const belirsiz = r.belirsiz_haneler.length > 0;
-  const supheliler = r.supheli_sorular || [];
   const yanlisler = r.detay ? r.detay.filter(d => d.durum === "yanlis" || d.durum === "cift") : [];
   const adSoyad = r.ad_soyad || (s.ogrenciler && s.ogrenciler[r.ogr_no]) || "";
   return `
@@ -335,7 +334,6 @@ function sonucKarti(r) {
     ${r.tekrar_no ? `<p class="uyari hata"><b>Aynı numaralı başka bir okuma daha var.</b> Numarayı kontrol et ya da fazla olanı sil; hiçbir kayıt otomatik silinmez.</p>` : ""}
     ${(r.elle_duzeltildi || []).length ? `<p class="soluk">Elle düzeltilen sorular: ${r.elle_duzeltildi.join(", ")}</p>` : ""}
     ${belirsiz ? `<p class="uyari">Öğrenci numarasında okunamayan hane var (${r.belirsiz_haneler.join(", ")}. hane). Aşağıdan elle düzelt.</p>` : ""}
-    ${supheliler.length ? `<p class="uyari"><b>Şüpheli / silinti izi tespit edilen sorular:</b> ${supheliler.map(x => `${x.soru}. soru (${esc(x.neden)})`).join(" · ")}</p>` : ""}
     <div class="no-duzenle"><label for="no_${r.id}"><b>Öğrenci no</b></label>
       <input id="no_${r.id}" type="text" inputmode="numeric" maxlength="${s.hane_sayisi}" value="${esc(r.ogr_no)}" class="${belirsiz ? "belirsiz" : ""}">
       <button class="btn ikincil" data-islem="no">Kaydet</button></div>
@@ -345,7 +343,7 @@ function sonucKarti(r) {
       <button class="btn ikincil" data-islem="cevap">Uygula</button></div>
     <a href="/api/sinavlar/${s.id}/sonuclar/${r.id}/resim.jpg?t=${Date.now()}" target="_blank" rel="noopener" title="Büyütmek için dokun">
       <img class="kagit" loading="lazy" alt="Okunan kâğıt: yeşil doğru, kırmızı yanlış, sarı boş" src="/api/sinavlar/${s.id}/sonuclar/${r.id}/resim.jpg?t=${Date.now()}"></a>
-    <p class="soluk" style="margin:0">Yeşil halka: doğru · Kırmızı: yanlış işaret (ince yeşil: doğrusu) · Sarı: boş bırakılan · Turuncu (?): silinti/şüpheli iz</p>
+    <p class="soluk" style="margin:0">Yeşil halka: doğru · Kırmızı: yanlış işaret (ince yeşil: doğrusu) · Sarı: boş bırakılan</p>
     ${yanlisler.length ? `<p class="soluk">Yanlış: ${yanlisler.map(d => `${d.soru}(${d.secim === "ÇİFT" ? "çift" : d.secim}→${d.dogru})`).join(" · ")}</p>` : ""}
     ${pipelineHtml(s, r)}
     <div class="btnler"><button class="btn tehlike" data-islem="sil">Bu okumayı sil</button></div>`;

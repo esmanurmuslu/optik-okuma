@@ -219,26 +219,6 @@ def isaretlenler(oranlar, taban):
     return [i for i, f in enumerate(fark) if f >= A.ISARET_FARKI and f >= 0.72 * mx]
 
 
-def supheli_analiz(oranlar, taban, isaretli_idx):
-    """Silgi izi, yarım karalama veya iki şık arasında düşük kontrast farkı olup olmadığını kontrol eder."""
-    if not oranlar:
-        return None
-    farklar = sorted([(o - taban, i) for i, o in enumerate(oranlar)], reverse=True)
-    en_koyu, _ = farklar[0]
-    ikinci_koyu = farklar[1][0] if len(farklar) > 1 else 0.0
-
-    # Durum 1: Tek şık seçilmiş ama başka bir şıkta da belirgin silgi/karalama izi var
-    # (gerçek telefon fotoğraflarında boş baloncuk gürültüsü ~0.02-0.05; yanlış alarmı önlemek için eşik yüksek tutulur)
-    if len(isaretli_idx) == 1 and ikinci_koyu >= max(0.10, 0.25 * en_koyu):
-        return "Silinti / ikinci iz"
-
-    # Durum 2: Hiçbir şık tam eşiği geçmemiş (boş sayılmış) ama eşiğe yakın yarım/silik iz var
-    if len(isaretli_idx) == 0 and en_koyu >= max(0.08, A.ISARET_FARKI * 0.70):
-        return "Çok silik / yarım iz"
-
-    return None
-
-
 def _adim_gorselleri_olustur(img, kose, kagit, arka, koy):
     """Web arayüzünde göstermek üzere 4 aşamalı görüntü işleme çıktılarını (BGR) üretir."""
     # 1. Orijinal görüntü üzerinde köşe kareleri ve perspektif çerçevesi
@@ -268,7 +248,7 @@ def _adim_gorselleri_olustur(img, kose, kagit, arka, koy):
 
 
 def formu_coz(img, duzen, debug=False, adimlar=False):
-    """Köşeleri bulur, düzleştirir; öğrenci numarasını, seçimleri ve şüpheli soruları döndürür."""
+    """Köşeleri bulur, düzleştirir; öğrenci numarasını ve seçimleri döndürür."""
     kose = kose_bul(img)
     if kose is None:
         raise FormHatasi("4 köşe karesi bulunamadı. Kâğıdın dört köşesi görünsün, ışık yeterli olsun.")
@@ -308,7 +288,6 @@ def formu_coz(img, duzen, debug=False, adimlar=False):
             belirsiz_haneler.append(h + 1)
 
     secimler = []
-    supheli_sorular = []
     for q, oranlar in enumerate(soru_oranlar):
         isaretli = isaretlenler(oranlar, taban)
         if len(isaretli) == 1:
@@ -318,16 +297,11 @@ def formu_coz(img, duzen, debug=False, adimlar=False):
         else:
             secimler.append("ÇİFT")
 
-        neden = supheli_analiz(oranlar, taban, isaretli)
-        if neden:
-            supheli_sorular.append({"soru": q + 1, "neden": neden})
-
     sonuc = {
         "kagit": kagit,
         "ogr_no": ogr_no,
         "belirsiz_haneler": belirsiz_haneler,
         "secimler": secimler,
-        "supheli_sorular": supheli_sorular,
     }
     if adimlar:
         sonuc["adim_gorselleri"] = _adim_gorselleri_olustur(img, kose, kagit, arka, koy)
@@ -364,11 +338,10 @@ def degerlendir(secimler, anahtar, duzen):
 YESIL, KIRMIZI, SARI, MAVI = (0, 170, 0), (0, 0, 230), (0, 190, 230), (220, 120, 0)
 
 
-def sonuc_ciz(kagit, ogr_no, secimler, anahtar, duzen, supheli_sorular=None):
-    """Düzleştirilmiş kâğıdın üzerine sonucu ve şüpheli/silinti işaretlerini çizer."""
+def sonuc_ciz(kagit, ogr_no, secimler, anahtar, duzen):
+    """Düzleştirilmiş kâğıdın üzerine sonucu çizer."""
     kagit = kagit.copy()
     r = duzen.soru_r + 4
-    supheli_set = {s["soru"] for s in (supheli_sorular or [])}
     cv2.putText(kagit, f"No: {ogr_no}", (440, 200), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (180, 30, 30), 2)
 
     for q, secim in enumerate(secimler):
@@ -390,11 +363,6 @@ def sonuc_ciz(kagit, ogr_no, secimler, anahtar, duzen, supheli_sorular=None):
                                              duzen.soru_merkez(q, 0)[1] + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.6, KIRMIZI, 2)
                 for j in secili:
                     cv2.circle(kagit, duzen.soru_merkez(q, j), r, KIRMIZI, 2)
-
-        # Şüpheli / silinti uyarısı varsa satırın sağına turuncu '?' koy
-        if (q + 1) in supheli_set:
-            sx, sy = duzen.soru_merkez(q, duzen.sik_sayisi - 1)
-            cv2.putText(kagit, "?", (sx + r + 8, sy + 6), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 130, 255), 2)
 
     ozet = degerlendir(secimler, anahtar, duzen)
     if ozet["toplam"]:
@@ -425,9 +393,6 @@ def cli_oku(img, duzen, anahtar, debug):
     print(f"Öğrenci No: {ogr_no}")
     if cozum["belirsiz_haneler"]:
         print(f"Uyarı: Öğrenci no'da okunamayan/çift işaretli haneler: {cozum['belirsiz_haneler']}")
-    if cozum["supheli_sorular"]:
-        print("Şüpheli / silinti izi tespit edilen sorular:",
-              ", ".join(f"S{s['soru']} ({s['neden']})" for s in cozum["supheli_sorular"]))
 
     ozet = degerlendir(secimler, anahtar, duzen)
     print("\nSoru | Seçilen | Doğru | Sonuç")
@@ -438,7 +403,7 @@ def cli_oku(img, duzen, anahtar, debug):
         print(f"\nPuan: {ozet['dogru']}/{ozet['toplam']}  (%{ozet['yuzde']:.0f}) | "
               f"Yanlış: {ozet['yanlis']}, Boş: {ozet['bos']}, Çift: {ozet['cift']}")
 
-    sonuc = sonuc_ciz(cozum["kagit"], ogr_no, secimler, anahtar, duzen, cozum["supheli_sorular"])
+    sonuc = sonuc_ciz(cozum["kagit"], ogr_no, secimler, anahtar, duzen)
     cv2.imwrite("sonuc.jpg", sonuc)
     print("sonuc.jpg kaydedildi.")
     try:

@@ -109,7 +109,6 @@ def sonuc_json(sinav, sonuc):
         "zaman": sonuc["zaman"],
         "belirsiz_haneler": sonuc["belirsiz_haneler"],
         "secimler": sonuc["secimler"],
-        "supheli_sorular": sonuc.get("supheli_sorular", []),
         "adimlar_var": adim_mevcut,
         "tekrar_no": tekrar,
         "elle_duzeltildi": sonuc.get("elle_duzeltildi", []),
@@ -437,7 +436,6 @@ def tara(sid):
         "ogr_no": cozum["ogr_no"],
         "belirsiz_haneler": cozum["belirsiz_haneler"],
         "secimler": cozum["secimler"],
-        "supheli_sorular": cozum.get("supheli_sorular", []),
         "zaman": datetime.now().isoformat(timespec="seconds"),
     }
     with kilit:
@@ -502,7 +500,6 @@ def sonuc_resim(sid, rid):
         sonuc["secimler"],
         sinav["anahtar"],
         duzen_of(sinav),
-        sonuc.get("supheli_sorular", []),
     )
     ok, buf = cv2.imencode(".jpg", cizim, [cv2.IMWRITE_JPEG_QUALITY, 85])
     return Response(buf.tobytes(), mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
@@ -543,7 +540,6 @@ def sonuc_duzenle(sid, rid):
             if not 0 <= q < sinav["soru_sayisi"] or secim not in list("ABCDEFGH"[:sinav["sik_sayisi"]]) + ["-", "ÇİFT"]:
                 return hata("Soru ya da şık geçersiz.")
             sonuc["secimler"][q] = secim
-            sonuc["supheli_sorular"] = [x for x in sonuc.get("supheli_sorular", []) if x["soru"] != q + 1]
             duz = set(sonuc.get("elle_duzeltildi", [])); duz.add(q + 1)
             sonuc["elle_duzeltildi"] = sorted(duz)
         sinav_kaydet(sinav)
@@ -586,8 +582,6 @@ def _tablo(sinav):
             uyari.append("aynı numara tekrar")
         if r["belirsiz_haneler"]:
             uyari.append("numara okunamadı")
-        if r["supheli_sorular"]:
-            uyari.append("şüpheli: " + ",".join(str(x["soru"]) for x in r["supheli_sorular"]))
         if r["elle_duzeltildi"]:
             uyari.append("elle düzeltildi: " + ",".join(map(str, r["elle_duzeltildi"])))
         satir = [s["ogr_no"], ogrenciler.get(s["ogr_no"], ""), r["dogru"], r["yanlis"], r["bos"], r["cift"]]
