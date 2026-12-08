@@ -223,32 +223,46 @@ def yuklenen_foto():
 def tara(sid):
     sinav = sinav_yukle(sid)
     try:
-        cozum = O.formu_coz(yuklenen_foto(), duzen_of(sinav), adimlar=True)
+        cozum = O.formu_coz(yuklenen_foto(), duzen_of(sinav))
     except O.FormHatasi as e:
         return hata(str(e), 422)
 
     rid = uuid.uuid4().hex[:8]
     klasor = TARAMA_DIR / sid
     klasor.mkdir(exist_ok=True)
-    cv2.imwrite(str(klasor / f"{rid}.jpg"), cozum["kagit"], [cv2.IMWRITE_JPEG_QUALITY, 88])
-
-    # 4 aşamalı görüntü işleme çıktılarını kaydet
-    for adim_adi, gorsel in cozum.get("adim_gorselleri", {}).items():
-        cv2.imwrite(str(klasor / f"{rid}_{adim_adi}.jpg"), gorsel, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    cv2.imwrite(str(klasor / f"{rid}.jpg"), cozum["kagit"], [cv2.IMWRITE_JPEG_QUALITY, 88])   # düzleştirilmiş, işaretsiz
+    for adim_adi in ("adim1_kose", "adim2_duz", "adim3_arka", "adim4_koyuluk"):
+        if adim_adi in cozum and cozum[adim_adi] is not None:
+            cv2.imwrite(str(klasor / f"{rid}_{adim_adi}.jpg"), cozum[adim_adi], [cv2.IMWRITE_JPEG_QUALITY, 85])
 
     sonuc = {
         "id": rid,
         "ogr_no": cozum["ogr_no"],
         "belirsiz_haneler": cozum["belirsiz_haneler"],
         "secimler": cozum["secimler"],
-        "supheli_sorular": cozum["supheli_sorular"],
+        "supheli_sorular": cozum.get("supheli_sorular", []),
         "zaman": datetime.now().isoformat(timespec="seconds"),
     }
+    guncellendi = False
     with kilit:
         sinav = sinav_yukle(sid)
-        sinav["sonuclar"].append(sonuc)
+        ogr_no = sonuc["ogr_no"]
+        if ogr_no and "?" not in ogr_no:
+            for i, eski in enumerate(sinav["sonuclar"]):
+                if eski.get("ogr_no") == ogr_no:
+                    (klasor / f"{eski['id']}.jpg").unlink(missing_ok=True)
+                    for adim_adi in ("adim1_kose", "adim2_duz", "adim3_arka", "adim4_koyuluk"):
+                        (klasor / f"{eski['id']}_{adim_adi}.jpg").unlink(missing_ok=True)
+                    sinav["sonuclar"][i] = sonuc
+                    guncellendi = True
+                    break
+        if not guncellendi:
+            sinav["sonuclar"].append(sonuc)
         sinav_kaydet(sinav)
-    return jsonify(sonuc_json(sinav, sonuc)), 201
+
+    cevap = sonuc_json(sinav, sonuc)
+    cevap["guncellendi"] = guncellendi
+    return jsonify(cevap), 201
 
 
 @app.post("/api/sinavlar/<sid>/anahtar-oku")

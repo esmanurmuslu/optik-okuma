@@ -259,6 +259,9 @@ async function tekTara(dosya) {
     kutu.className = "kart";
     kutu.innerHTML = sonucKarti(r);
     sonucOlaylari(kutu, r, () => { kutu.remove(); });
+    if (r.guncellendi) {
+      toast(`${r.ogr_no} numaralı öğrencinin mevcut kaydı güncellendi.`);
+    }
   } catch (e) {
     kutu.className = "kart uyari hata";
     kutu.innerHTML = `<b>Okunamadı:</b> ${esc(e.message)}`;
