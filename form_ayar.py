@@ -109,3 +109,33 @@ class Duzen:
     def __repr__(self):
         return (f"Duzen({self.soru_sayisi} soru, {self.sik_sayisi} şık, {self.hane_sayisi} hane; "
                 f"{self.sutun_sayisi} sütun x {self.satir_sayisi} satır, r={self.soru_r})")
+
+
+# ---------------------------------------------------------------- düzen kodu (formun altındaki küçük nokta dizisi)
+# Kâğıdın hangi soru/şık/hane düzeniyle basıldığını taşır; yanlış sınava okutulan kâğıdı yakalamak için.
+KOD_Y = 1086
+KOD_X0 = 190
+KOD_ADIM = 28
+KOD_R = 7
+
+
+def duzen_kodu(duzen):
+    """[1 (eşzamanlama), soru(7 bit), şık-2 (3 bit), hane-4 (4 bit), eşlik biti] -> 16 bitlik liste."""
+    bitler = [1]
+    for deger, genislik in ((duzen.soru_sayisi, 7), (duzen.sik_sayisi - 2, 3), (duzen.hane_sayisi - 4, 4)):
+        bitler += [(deger >> (genislik - 1 - i)) & 1 for i in range(genislik)]
+    bitler.append(sum(bitler) % 2)
+    return bitler
+
+
+def kod_konumlari():
+    return [(KOD_X0 + i * KOD_ADIM, KOD_Y) for i in range(16)]
+
+
+def kod_coz(bitler):
+    """Okunan 16 bitten (soru, sik, hane) üretir; eşzamanlama/eşlik tutmuyorsa None."""
+    if len(bitler) != 16 or bitler[0] != 1 or sum(bitler[:-1]) % 2 != bitler[-1]:
+        return None
+    def say(a, b):
+        return int("".join(str(x) for x in bitler[a:b]), 2)
+    return say(1, 8), say(8, 11) + 2, say(11, 15) + 4

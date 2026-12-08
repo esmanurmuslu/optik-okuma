@@ -68,3 +68,10 @@ Site, fotoğrafı yüklemeden önce tarayıcıda JPEG'e çevirip küçültür (H
 - Kâğıt ~45° gibi çok eğik çevrilmişse köşe sıralaması bozulabilir (90° katları sorun değil).
 - Çok soluk işaretler okunmuyorsa ya da silgi izleri işaretli sayılıyorsa `form_ayar.py` içindeki `ISARET_FARKI` ayarlanır (küçültmek hassaslığı artırır).
 - Sitede kullanıcı girişi yok; sadece güvendiğin yerel ağda çalıştır, internete açma.
+## Son eklenenler
+- Formun altındaki nokta dizisi düzeni (soru/şık/hane) taşır; yanlış sınava okutulan kâğıt reddedilir. (Eski basılmış formlarda nokta yoktur, kontrol atlanır; yeni formu yazdır.)
+- Aynı öğrenci numarası artık kaydı silmez; ⚠ ile işaretlenir, fazlayı sen silersin.
+- Elle soru düzeltme, yanlış cezası (net), .xlsx çıktısı, soru bazlı doğru %, CSV'de "Uyarı" sütunu.
+- Erişim şifresi: `set OPTIK_PIN=1234` (Windows) / `export OPTIK_PIN=1234` sonra `python app.py`; tarayıcı şifre sorar (kullanıcı adı boş olabilir).
+- Okuma eşiği: boş baloncuk seviyesine +0,12 ve satırdaki en koyunun %72'si. Öğrenci no ve sorular için ayrı taban kullanılır.
+

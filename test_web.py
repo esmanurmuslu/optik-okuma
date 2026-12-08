@@ -73,7 +73,53 @@ kontrol("işaretli resim", img.status_code == 200 and img.data[:2] == b"\xff\xd8
 kontrol("no düzelt", c.patch(f"/api/sinavlar/{sid}/sonuclar/{rid}", json={"ogr_no": "987654321"}).json["ogr_no"] == "987654321")
 kontrol("hatalı no reddedildi", c.patch(f"/api/sinavlar/{sid}/sonuclar/{rid}", json={"ogr_no": "12"}).status_code == 400)
 csv_ = c.get(f"/sinavlar/{sid}/sonuclar.csv").data.decode("utf-8-sig")
-kontrol("CSV", csv_.count("\n") >= 4 and "987654321;40;0;0;0;100" in csv_, csv_.splitlines()[2][:40])
+kontrol("CSV", csv_.count("\n") >= 4 and "987654321;;40;0;0;0;100" in csv_ and "SORU BAZLI" in csv_, csv_.splitlines()[2][:40])
+kontrol("XLSX", c.get(f"/sinavlar/{sid}/sonuclar.xlsx").data[:2] == b"PK")
+
+# --- yanlış düzendeki kâğıt reddedilir ---
+d2 = A.Duzen(30, 4, 9)
+yanlis_form = F.foto_gibi(F.doldur(F.bos_form(d2), d2, [i % 4 for i in range(30)], "210400172"))
+r = c.post(f"/api/sinavlar/{sid}/tara", data={"foto": (jpeg(yanlis_form), "y.jpg")}, content_type="multipart/form-data")
+kontrol("yanlış düzenli kâğıt reddedildi", r.status_code == 422 and "30 soru" in r.json["hata"], r.json.get("hata", "")[:50])
+
+# --- aynı numara: kayıt silinmez, işaretlenir ---
+n0 = len(c.get(f"/api/sinavlar/{sid}/sonuclar").json)
+r = c.post(f"/api/sinavlar/{sid}/tara", data={"foto": (jpeg(F.foto_gibi(dolu)), "t.jpg")}, content_type="multipart/form-data")
+liste = c.get(f"/api/sinavlar/{sid}/sonuclar").json
+kontrol("aynı numara üzerine yazmadı", len(liste) == n0 + 1 and r.json["tekrar_no"], f"{n0}->{len(liste)}")
+c.delete(f"/api/sinavlar/{sid}/sonuclar/{r.json['id']}")
+
+# --- elle cevap düzeltme ---
+r = c.patch(f"/api/sinavlar/{sid}/sonuclar/{rid}", json={"soru": 1, "secim": "-"})
+kontrol("elle soru düzeltme", r.status_code == 200 and r.json["secimler"][0] == "-" and r.json["elle_duzeltildi"] == [1])
+kontrol("geçersiz soru reddedildi", c.patch(f"/api/sinavlar/{sid}/sonuclar/{rid}", json={"soru": 99, "secim": "A"}).status_code == 400)
+
+# --- yanlış cezası ---
+kontrol("ceza kaydedildi", c.put(f"/api/sinavlar/{sid}/ayar", json={"ceza": 0.25}).json["ceza"] == 0.25)
+s0 = c.get(f"/api/sinavlar/{sid}/sonuclar").json
+ilk = [x for x in s0 if x["ogr_no"] == "210400172"][0]
+kontrol("net puan", ilk["net"] == 35 - 3 * 0.25, f"net={ilk['net']}")
+c.put(f"/api/sinavlar/{sid}/ayar", json={"ceza": 0})
+
+# --- sınıf listesi ayrıştırma ---
+P = W._sinif_satirlarini_ayristir
+kontrol("başlık: Vize Notu sütunu karışmaz", P([["Öğrenci No", "Adı Soyadı", "Vize Notu"], ["210400172", "Ayşe Yılmaz", "80"]], 9)[0] == {"210400172": "Ayşe Yılmaz"})
+kontrol("başlık: Bölüm Adı karışmaz", P([["Numara", "Ad", "Soyad", "Bölüm Adı"], ["210400172", "Ayşe", "Yılmaz", "Yazılım"]], 9)[0] == {"210400172": "Ayşe Yılmaz"})
+kontrol("başlıksız liste", P([["210400172", "Ali Kaya"]], 9)[0] == {"210400172": "Ali Kaya"})
+kontrol("baştaki sıfır geri gelir", P([["No", "Ad Soyad"], ["10400172", "Ayşe"]], 9)[0] == {"010400172": "Ayşe"})
+o, atl, tek = P([["No", "Ad Soyad"], ["210400172", "A"], ["210400172", "B"], ["12", "C"]], 9)
+kontrol("tekrar/atlanan bildirilir", o == {"210400172": "A"} and tek == 1 and atl == 1)
+
+# --- CSV formül güvenliği ---
+W.sinav_kaydet({**W.sinav_yukle(sid), "ogrenciler": {"210400172": "=HYPERLINK(1)"}})
+kontrol("CSV formül enjeksiyonu engellendi", "'=HYPERLINK" in c.get(f"/sinavlar/{sid}/sonuclar.csv").data.decode("utf-8-sig"))
+
+# --- PIN ---
+W.PIN = "1234"
+kontrol("PIN yokken 401", c.get("/api/sinavlar").status_code == 401)
+import base64
+kontrol("PIN ile giriş", c.get("/api/sinavlar", headers={"Authorization": "Basic " + base64.b64encode(b"x:1234").decode()}).status_code == 200)
+W.PIN = ""
 
 # --- bozuk girdiler ---
 r = c.post(f"/api/sinavlar/{sid}/tara", data={"foto": (io.BytesIO(b"bu resim degil"), "x.jpg")}, content_type="multipart/form-data")

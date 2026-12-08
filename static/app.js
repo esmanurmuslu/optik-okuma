@@ -139,6 +139,7 @@ function cizSinav() {
       <a class="btn ikincil" href="/sinavlar/${s.id}/form.png?indir=1">PNG indir</a>
       <label class="btn ikincil" for="sinifDosya">📋 ${s.ogrenci_sayisi ? `Sınıf Listesini Güncelle (${s.ogrenci_sayisi})` : "Sınıf Listesi Yükle (.xlsx / .csv)"}</label>
       <input id="sinifDosya" class="dosya-gizli" type="file" accept=".xlsx,.csv,.txt">
+      <button class="btn tehlike" id="sinavSil" type="button">🗑 Sınavı sil</button>
     </div>
     <div class="sekmeler" role="tablist">
       <button role="tab" data-sekme="anahtar">1 · Anahtar</button>
@@ -146,6 +147,12 @@ function cizSinav() {
       <button role="tab" data-sekme="sonuc">3 · Sonuçlar</button>
     </div>
     <div id="sekme"></div>`;
+
+  $("#sinavSil").addEventListener("click", async () => {
+    if (!confirm(`"${s.ad}" sınavı ve ${s.tarama_sayisi} okunmuş kâğıdı kalıcı olarak silinsin mi? Bu geri alınamaz.`)) return;
+    try { await api(`/api/sinavlar/${s.id}`, { method: "DELETE" }); toast("Sınav silindi"); location.hash = "#/"; }
+    catch (e) { toast(e.message, true); }
+  });
 
   $("#sinifDosya").addEventListener("change", async ev => {
     const f = ev.target.files[0];
@@ -155,7 +162,7 @@ function cizSinav() {
       const fd = new FormData();
       fd.append("dosya", f);
       S.sinav = await api(`/api/sinavlar/${s.id}/ogrenciler`, { method: "POST", body: fd });
-      toast(`${S.sinav.ogrenci_sayisi} öğrenci başarıyla eşleştirildi!`);
+      toast(`${S.sinav.ogrenci_sayisi} öğrenci eşleştirildi.` + (S.sinav.uyari ? ` Uyarı: ${S.sinav.uyari}` : ""), !!S.sinav.uyari);
       cizSinav();
     } catch (e) { toast(e.message, true); }
     ev.target.value = "";
@@ -276,8 +283,8 @@ async function tekTara(dosya) {
     kutu.className = "kart";
     kutu.innerHTML = sonucKarti(r);
     sonucOlaylari(kutu, r, () => { kutu.remove(); });
-    if (r.guncellendi) {
-      toast(`${r.ogr_no}${r.ad_soyad ? ` (${r.ad_soyad})` : ""} numaralı öğrencinin mevcut kaydı güncellendi.`);
+    if (r.tekrar_no) {
+      toast(`Dikkat: ${r.ogr_no} numaralı öğrenci için birden fazla okuma var. Yanlış olanı sil.`, true);
     }
   } catch (e) {
     kutu.className = "kart uyari hata";
@@ -325,11 +332,17 @@ function sonucKarti(r) {
     ${adSoyad ? `<p style="margin:4px 0 8px;font-size:1.05rem"><b>Öğrenci:</b> ${esc(adSoyad)}</p>` : ""}
     ${puanli ? `<div class="sayilar"><span class="sayi d">Doğru ${r.dogru}</span><span class="sayi y">Yanlış ${r.yanlis}</span>
       <span class="sayi b">Boş ${r.bos}</span>${r.cift ? `<span class="sayi y">Çift işaret ${r.cift}</span>` : ""}</div>` : ""}
+    ${r.tekrar_no ? `<p class="uyari hata"><b>Aynı numaralı başka bir okuma daha var.</b> Numarayı kontrol et ya da fazla olanı sil; hiçbir kayıt otomatik silinmez.</p>` : ""}
+    ${(r.elle_duzeltildi || []).length ? `<p class="soluk">Elle düzeltilen sorular: ${r.elle_duzeltildi.join(", ")}</p>` : ""}
     ${belirsiz ? `<p class="uyari">Öğrenci numarasında okunamayan hane var (${r.belirsiz_haneler.join(", ")}. hane). Aşağıdan elle düzelt.</p>` : ""}
     ${supheliler.length ? `<p class="uyari"><b>Şüpheli / silinti izi tespit edilen sorular:</b> ${supheliler.map(x => `${x.soru}. soru (${esc(x.neden)})`).join(" · ")}</p>` : ""}
     <div class="no-duzenle"><label for="no_${r.id}"><b>Öğrenci no</b></label>
       <input id="no_${r.id}" type="text" inputmode="numeric" maxlength="${s.hane_sayisi}" value="${esc(r.ogr_no)}" class="${belirsiz ? "belirsiz" : ""}">
       <button class="btn ikincil" data-islem="no">Kaydet</button></div>
+    <div class="no-duzenle" style="margin-top:10px"><label><b>Soru düzelt</b></label>
+      <input id="dq_${r.id}" type="number" min="1" max="${s.soru_sayisi}" placeholder="Soru no" style="width:6.5em;flex:0 0 auto">
+      <select id="ds_${r.id}">${s.siklar.split("").concat(["-", "ÇİFT"]).map(x => `<option value="${x}">${x === "-" ? "Boş" : x}</option>`).join("")}</select>
+      <button class="btn ikincil" data-islem="cevap">Uygula</button></div>
     <a href="/api/sinavlar/${s.id}/sonuclar/${r.id}/resim.jpg?t=${Date.now()}" target="_blank" rel="noopener" title="Büyütmek için dokun">
       <img class="kagit" loading="lazy" alt="Okunan kâğıt: yeşil doğru, kırmızı yanlış, sarı boş" src="/api/sinavlar/${s.id}/sonuclar/${r.id}/resim.jpg?t=${Date.now()}"></a>
     <p class="soluk" style="margin:0">Yeşil halka: doğru · Kırmızı: yanlış işaret (ince yeşil: doğrusu) · Sarı: boş bırakılan · Turuncu (?): silinti/şüpheli iz</p>
@@ -344,6 +357,17 @@ function sonucOlaylari(kok, r, silinince) {
       const guncel = await api(`/api/sinavlar/${S.sinav.id}/sonuclar/${r.id}`, jsonOpt("PATCH", { ogr_no: kok.querySelector("input").value.trim() }));
       toast(guncel.ad_soyad ? `Güncellendi: ${guncel.ad_soyad}` : "Öğrenci no güncellendi");
       kok.querySelector("input").classList.remove("belirsiz");
+    } catch (e) { toast(e.message, true); }
+  });
+  kok.querySelector('[data-islem="cevap"]').addEventListener("click", async () => {
+    const soru = kok.querySelector(`#dq_${r.id}`).value, secim = kok.querySelector(`#ds_${r.id}`).value;
+    try {
+      await api(`/api/sinavlar/${S.sinav.id}/sonuclar/${r.id}`, jsonOpt("PATCH", { soru: +soru, secim }));
+      toast(`${soru}. soru "${secim}" olarak düzeltildi`);
+      const g = await api(`/api/sinavlar/${S.sinav.id}/sonuclar/${r.id}`);
+      kok.innerHTML = (kok.id === "detay" ? `<div class="btnler" style="margin:0 0 8px"><button class="btn ikincil" id="kapat">Kapat</button></div>` : "") + sonucKarti(g);
+      const kp = kok.querySelector("#kapat"); if (kp) kp.addEventListener("click", () => { kok.close(); sonucSekmesi(); });
+      sonucOlaylari(kok, g, silinince);
     } catch (e) { toast(e.message, true); }
   });
   kok.querySelector('[data-islem="sil"]').addEventListener("click", async () => {
@@ -380,14 +404,16 @@ async function sonucSekmesi() {
   $("#sekme").innerHTML = `
     <div class="kart">
       <div class="sonuc-ust"><div class="puan">${liste.length}<small> kâğıt</small></div>${ort !== null ? `<div class="soluk">Ortalama: %${ort}</div>` : ""}</div>
-      <div class="btnler"><a class="btn" href="/sinavlar/${s.id}/sonuclar.csv">Excel / CSV indir</a></div>
+      <div class="btnler"><button class="btn" id="xlsxIndir" type="button">Excel (.xlsx) indir</button></div>
+      <label class="alan" style="margin:12px 0 0"><span>Yanlış cezası (4 yanlış 1 doğruyu götürür vb.)</span>
+        <select id="ceza">${[[0, "Yok"], [0.25, "4 yanlış = 1 doğru"], [0.3333, "3 yanlış = 1 doğru"], [0.5, "2 yanlış = 1 doğru"]].map(([v, ad]) => `<option value="${v}" ${Math.abs((s.ceza || 0) - v) < 0.001 ? "selected" : ""}>${ad}</option>`).join("")}</select></label>
     </div>
     <div class="kart" style="padding:6px 10px;overflow-x:auto">
       <table><thead><tr><th>Öğrenci no</th>${listeVar ? "<th>Ad Soyad</th>" : ""}<th class="sag">Doğru</th><th class="sag">Yanlış</th><th class="sag">Boş</th><th class="sag">%</th></tr></thead>
       <tbody>${liste.map(r => {
         const adSoyad = r.ad_soyad || ogrenciler[r.ogr_no] || "";
         return `
-        <tr data-id="${r.id}"><td class="${r.belirsiz_haneler.length ? "belirsiz" : ""}">${esc(r.ogr_no)}</td>
+        <tr data-id="${r.id}"><td class="${r.belirsiz_haneler.length || r.tekrar_no ? "belirsiz" : ""}">${esc(r.ogr_no)}${r.tekrar_no ? " ⚠" : ""}</td>
           ${listeVar ? `<td>${adSoyad ? esc(adSoyad) : `<span class="soluk">Listede yok</span>`}</td>` : ""}
           <td class="sag">${r.toplam ? r.dogru : "–"}</td><td class="sag">${r.toplam ? r.yanlis + r.cift : "–"}</td>
           <td class="sag">${r.toplam ? r.bos : "–"}</td><td class="sag"><b>${r.toplam ? r.yuzde : "–"}</b></td></tr>`;
@@ -399,6 +425,21 @@ async function sonucSekmesi() {
         <ul style="margin:8px 0 0;padding-left:18px">${eksikOgrenciler.map(([no, ad]) => `<li>${esc(no)} – ${esc(ad)}</li>`).join("")}</ul>
       </details>` : ""}
     <p class="soluk">Ayrıntı ve düzeltme için satıra dokun.</p>`;
+  $("#xlsxIndir").addEventListener("click", async () => {
+    try {
+      const r = await fetch(`/sinavlar/${s.id}/sonuclar.xlsx`);
+      if (!r.ok) throw new Error("Excel dosyası oluşturulamadı.");
+      const url = URL.createObjectURL(await r.blob());
+      const a = document.createElement("a");
+      a.href = url; a.download = `sonuclar_${s.id}.xlsx`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (e) { toast(e.message, true); }
+  });
+  $("#ceza").addEventListener("change", async ev => {
+    try { S.sinav = await api(`/api/sinavlar/${s.id}/ayar`, jsonOpt("PUT", { ceza: +ev.target.value })); toast("Puanlama güncellendi"); sonucSekmesi(); }
+    catch (e) { toast(e.message, true); }
+  });
   $$("tbody tr").forEach(tr => tr.addEventListener("click", async () => {
     try {
       const r = await api(`/api/sinavlar/${s.id}/sonuclar/${tr.dataset.id}`);

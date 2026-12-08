@@ -95,6 +95,12 @@ def bos_form(duzen, sinav_adi=""):
             x, y = duzen.soru_merkez(q, j)
             daire(d, x, y, r, outline="black", width=S)
             d.text((s(x), s(y)), duzen.siklar[j], fill="black", font=font(r - 1), anchor="mm")
+    # düzen kodu (altta): dolu nokta = 1, halka = 0
+    for (x, y), bit in zip(A.kod_konumlari(), A.duzen_kodu(duzen)):
+        if bit:
+            daire(d, x, y, A.KOD_R, fill="black")
+        else:
+            daire(d, x, y, A.KOD_R, outline="black", width=S)
     return im
 
 

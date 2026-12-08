@@ -228,11 +228,12 @@ def supheli_analiz(oranlar, taban, isaretli_idx):
     ikinci_koyu = farklar[1][0] if len(farklar) > 1 else 0.0
 
     # Durum 1: Tek şık seçilmiş ama başka bir şıkta da belirgin silgi/karalama izi var
-    if len(isaretli_idx) == 1 and ikinci_koyu >= A.ISARET_FARKI * 0.45:
+    # (gerçek telefon fotoğraflarında boş baloncuk gürültüsü ~0.02-0.05; yanlış alarmı önlemek için eşik yüksek tutulur)
+    if len(isaretli_idx) == 1 and ikinci_koyu >= max(0.10, 0.25 * en_koyu):
         return "Silinti / ikinci iz"
 
     # Durum 2: Hiçbir şık tam eşiği geçmemiş (boş sayılmış) ama eşiğe yakın yarım/silik iz var
-    if len(isaretli_idx) == 0 and en_koyu >= A.ISARET_FARKI * 0.50:
+    if len(isaretli_idx) == 0 and en_koyu >= max(0.08, A.ISARET_FARKI * 0.70):
         return "Çok silik / yarım iz"
 
     return None
@@ -280,18 +281,26 @@ def formu_coz(img, duzen, debug=False, adimlar=False):
         cv2.imwrite("debug_thresh.jpg", thresh)
         cv2.imwrite("debug_koyuluk.jpg", (koy * 255).astype(np.uint8))
 
+    # düzen kodu: kâğıt seçili sınavın düzeniyle basılmış mı?
+    kod = A.kod_coz([1 if doluluk(koy, x, y, A.KOD_R) > 0.5 else 0 for x, y in A.kod_konumlari()])
+    if kod is not None and kod != (duzen.soru_sayisi, duzen.sik_sayisi, duzen.hane_sayisi):
+        raise FormHatasi(
+            f"Bu kâğıt {kod[0]} soru × {kod[1]} şık × {kod[2]} haneli formla basılmış; "
+            f"seçili sınav {duzen.soru_sayisi} × {duzen.sik_sayisi} × {duzen.hane_sayisi}. Doğru sınavı seçtiğinden emin ol.")
+
     id_oranlar = [[doluluk(koy, *duzen.id_merkez(h, r), duzen.id_r) for r in range(10)]
                   for h in range(duzen.hane_sayisi)]
     soru_oranlar = [[doluluk(koy, *duzen.soru_merkez(q, j), duzen.soru_r) for j in range(duzen.sik_sayisi)]
                     for q in range(duzen.soru_sayisi)]
 
-    tum = [o for satir in id_oranlar + soru_oranlar for o in satir]
-    taban = float(np.percentile(tum, 25))
+    # ID baloncukları küçük ve içinde rakam var; sorulardan ayrı boş-baloncuk seviyesi kullanılır
+    taban_id = float(np.percentile([o for s_ in id_oranlar for o in s_], 25))
+    taban = float(np.percentile([o for s_ in soru_oranlar for o in s_], 25))
 
     ogr_no = ""
     belirsiz_haneler = []
     for h, oranlar in enumerate(id_oranlar):
-        isaretli = isaretlenler(oranlar, taban)
+        isaretli = isaretlenler(oranlar, taban_id)
         if len(isaretli) == 1:
             ogr_no += str(isaretli[0])
         else:
