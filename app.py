@@ -223,7 +223,7 @@ def yuklenen_foto():
 def tara(sid):
     sinav = sinav_yukle(sid)
     try:
-        cozum = O.formu_coz(yuklenen_foto(), duzen_of(sinav))
+        cozum = O.formu_coz(yuklenen_foto(), duzen_of(sinav), adimlar=True)
     except O.FormHatasi as e:
         return hata(str(e), 422)
 
@@ -231,9 +231,10 @@ def tara(sid):
     klasor = TARAMA_DIR / sid
     klasor.mkdir(exist_ok=True)
     cv2.imwrite(str(klasor / f"{rid}.jpg"), cozum["kagit"], [cv2.IMWRITE_JPEG_QUALITY, 88])   # düzleştirilmiş, işaretsiz
+    adim_gorselleri = cozum.get("adim_gorselleri") or {}
     for adim_adi in ("adim1_kose", "adim2_duz", "adim3_arka", "adim4_koyuluk"):
-        if adim_adi in cozum and cozum[adim_adi] is not None:
-            cv2.imwrite(str(klasor / f"{rid}_{adim_adi}.jpg"), cozum[adim_adi], [cv2.IMWRITE_JPEG_QUALITY, 85])
+        if adim_adi in adim_gorselleri and adim_gorselleri[adim_adi] is not None:
+            cv2.imwrite(str(klasor / f"{rid}_{adim_adi}.jpg"), adim_gorselleri[adim_adi], [cv2.IMWRITE_JPEG_QUALITY, 85])
 
     sonuc = {
         "id": rid,
