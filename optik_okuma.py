@@ -335,7 +335,7 @@ def degerlendir(secimler, anahtar, duzen):
 
 
 # ---------------------------------------------------------------- görsel
-YESIL, KIRMIZI, SARI, MAVI = (0, 170, 0), (0, 0, 230), (0, 190, 230), (220, 120, 0)
+YESIL, KIRMIZI = (0, 170, 0), (0, 0, 230)
 
 
 def sonuc_ciz(kagit, ogr_no, secimler, anahtar, duzen):
@@ -348,16 +348,15 @@ def sonuc_ciz(kagit, ogr_no, secimler, anahtar, duzen):
         dogru_harf = anahtar[q] if q < len(anahtar) else "-"
         secili = [duzen.siklar.index(secim)] if secim in duzen.siklar else []
         if dogru_harf not in duzen.siklar:
-            for j in secili:
-                cv2.circle(kagit, duzen.soru_merkez(q, j), r, MAVI, 2)
+            continue          # anahtarda karşılığı olmayan soru puanlanmaz: kâğıda renkli halka çizilmez
         else:
             dj = duzen.siklar.index(dogru_harf)
             if secim == dogru_harf:
                 cv2.circle(kagit, duzen.soru_merkez(q, dj), r, YESIL, 2)
             elif secim == "-":
-                cv2.circle(kagit, duzen.soru_merkez(q, dj), r, SARI, 2)
+                cv2.circle(kagit, duzen.soru_merkez(q, dj), r, YESIL, 2)     # boş bırakılan: doğru şık yeşil
             else:
-                cv2.circle(kagit, duzen.soru_merkez(q, dj), r, YESIL, 1)
+                cv2.circle(kagit, duzen.soru_merkez(q, dj), r, YESIL, 2)     # yanlış: doğru şık yeşil, öğrencinin işareti kırmızı
                 if secim == "ÇİFT":
                     cv2.putText(kagit, "x", (duzen.soru_merkez(q, duzen.sik_sayisi - 1)[0] + 25,
                                              duzen.soru_merkez(q, 0)[1] + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.6, KIRMIZI, 2)
@@ -370,7 +369,7 @@ def sonuc_ciz(kagit, ogr_no, secimler, anahtar, duzen):
     else:
         okunan = sum(1 for x in secimler if x in duzen.siklar)
         cv2.putText(kagit, f"Okunan: {okunan}/{duzen.soru_sayisi}", (A.W - 260, 48),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.85, MAVI, 2)
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.85, KIRMIZI, 2)
     return kagit
 
 

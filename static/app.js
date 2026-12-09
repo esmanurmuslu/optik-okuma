@@ -343,7 +343,7 @@ function sonucKarti(r) {
       <button class="btn ikincil" data-islem="cevap">Uygula</button></div>
     <a href="/api/sinavlar/${s.id}/sonuclar/${r.id}/resim.jpg?t=${Date.now()}" target="_blank" rel="noopener" title="Büyütmek için dokun">
       <img class="kagit" loading="lazy" alt="Okunan kâğıt: yeşil doğru, kırmızı yanlış, sarı boş" src="/api/sinavlar/${s.id}/sonuclar/${r.id}/resim.jpg?t=${Date.now()}"></a>
-    <p class="soluk" style="margin:0">Yeşil halka: doğru · Kırmızı: yanlış işaret (ince yeşil: doğrusu) · Sarı: boş bırakılan</p>
+    <p class="soluk" style="margin:0">Yeşil halka: cevap anahtarındaki doğru şık · Kırmızı halka: öğrencinin yanlış işareti</p>
     ${yanlisler.length ? `<p class="soluk">Yanlış: ${yanlisler.map(d => `${d.soru}(${d.secim === "ÇİFT" ? "çift" : d.secim}→${d.dogru})`).join(" · ")}</p>` : ""}
     ${pipelineHtml(s, r)}
     <div class="btnler"><button class="btn tehlike" data-islem="sil">Bu okumayı sil</button></div>`;
